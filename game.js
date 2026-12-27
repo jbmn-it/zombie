@@ -1,0 +1,454 @@
+(() => {
+  "use strict";
+
+  const root = document.querySelector("#game");
+  const overlay = document.querySelector("#overlay");
+  const startButton = document.querySelector("#start-button");
+  const errorPanel = document.querySelector("#error");
+  const canvas = document.createElement("canvas");
+  root.appendChild(canvas);
+  const gl = canvas.getContext("webgl", { antialias: true, alpha: false });
+  if (!gl) {
+    errorPanel.classList.add("visible");
+    return;
+  }
+
+  const vertexSource = `
+    attribute vec3 aPosition;
+    attribute vec3 aNormal;
+    attribute vec3 aColor;
+    uniform mat4 uProjection;
+    uniform mat4 uView;
+    uniform vec3 uCamera;
+    varying vec3 vNormal;
+    varying vec3 vColor;
+    varying float vDistance;
+    void main() {
+      vec4 worldPosition = vec4(aPosition, 1.0);
+      vec4 viewPosition = uView * worldPosition;
+      gl_Position = uProjection * viewPosition;
+      vNormal = aNormal;
+      vColor = aColor;
+      vDistance = distance(aPosition, uCamera);
+    }
+  `;
+  const fragmentSource = `
+    precision mediump float;
+    uniform vec3 uLight;
+    uniform vec3 uFogColor;
+    varying vec3 vNormal;
+    varying vec3 vColor;
+    varying float vDistance;
+    void main() {
+      float diffuse = max(dot(normalize(vNormal), normalize(uLight)), 0.0);
+      float light = 0.48 + diffuse * 0.68;
+      vec3 litColor = vColor * light;
+      float fog = smoothstep(42.0, 118.0, vDistance);
+      gl_FragColor = vec4(mix(litColor, uFogColor, fog), 1.0);
+    }
+  `;
+
+  function compileShader(type, source) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const message = gl.getShaderInfoLog(shader) || "Shader compilation failed.";
+      gl.deleteShader(shader);
+      throw new Error(message);
+    }
+    return shader;
+  }
+
+  let program;
+  try {
+    program = gl.createProgram();
+    gl.attachShader(program, compileShader(gl.VERTEX_SHADER, vertexSource));
+    gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, fragmentSource));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) || "WebGL program linking failed.");
+    }
+  } catch (error) {
+    console.error(error);
+    errorPanel.classList.add("visible");
+    return;
+  }
+
+  const attributes = {
+    position: gl.getAttribLocation(program, "aPosition"),
+    normal: gl.getAttribLocation(program, "aNormal"),
+    color: gl.getAttribLocation(program, "aColor")
+  };
+  const uniforms = {
+    projection: gl.getUniformLocation(program, "uProjection"),
+    view: gl.getUniformLocation(program, "uView"),
+    camera: gl.getUniformLocation(program, "uCamera"),
+    light: gl.getUniformLocation(program, "uLight"),
+    fog: gl.getUniformLocation(program, "uFogColor")
+  };
+  gl.useProgram(program);
+  gl.enable(gl.DEPTH_TEST);
+  gl.disable(gl.CULL_FACE);
+  gl.clearColor(.36, .37, .34, 1);
+
+  const vec = (x, y, z) => [x, y, z];
+  const rgb = (hex) => [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
+  const staticData = [];
+  const dynamicData = [];
+  const obstacles = [];
+  const buildings = [];
+  const rand = (() => {
+    let seed = 73129;
+    return () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+  })();
+
+  function addBox(data, x, y, z, width, height, depth, color, yaw = 0, tilt = 0) {
+    const [red, green, blue] = Array.isArray(color) ? color : rgb(color);
+    const half = [width / 2, height / 2, depth / 2];
+    const faces = [
+      [[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1],[0,0,1]],
+      [[1,-1,-1],[-1,-1,-1],[-1,1,-1],[1,1,-1],[0,0,-1]],
+      [[-1,-1,-1],[-1,-1,1],[-1,1,1],[-1,1,-1],[-1,0,0]],
+      [[1,-1,1],[1,-1,-1],[1,1,-1],[1,1,1],[1,0,0]],
+      [[-1,1,1],[1,1,1],[1,1,-1],[-1,1,-1],[0,1,0]],
+      [[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1],[0,-1,0]]
+    ];
+    const transform = (point, normal = false) => {
+      let px = point[0], py = point[1], pz = point[2];
+      const ct = Math.cos(tilt), st = Math.sin(tilt);
+      const tiltedY = py * ct - pz * st;
+      const tiltedZ = py * st + pz * ct;
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      if (normal) return [px * cy + tiltedZ * sy, tiltedY, -px * sy + tiltedZ * cy];
+      return [x + px * cy + tiltedZ * sy, y + tiltedY, z - px * sy + tiltedZ * cy];
+    };
+    for (const face of faces) {
+      const normal = transform(face[4], true);
+      for (const index of [0, 1, 2, 0, 2, 3]) {
+        const point = face[index];
+        const world = transform([point[0] * half[0], point[1] * half[1], point[2] * half[2]]);
+        data.push(world[0], world[1], world[2], normal[0], normal[1], normal[2], red, green, blue);
+      }
+    }
+  }
+
+  function addOctahedron(data, x, y, z, sizeX, sizeY, sizeZ, color) {
+    const [red, green, blue] = Array.isArray(color) ? color : rgb(color);
+    const points = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+    const faces = [[2,0,4],[2,4,1],[2,1,5],[2,5,0],[3,4,0],[3,1,4],[3,5,1],[3,0,5]];
+    for (const face of faces) {
+      const a = points[face[0]], b = points[face[1]], c = points[face[2]];
+      const ab = [b[0]-a[0], b[1]-a[1], b[2]-a[2]];
+      const ac = [c[0]-a[0], c[1]-a[1], c[2]-a[2]];
+      const n = [ab[1]*ac[2]-ab[2]*ac[1], ab[2]*ac[0]-ab[0]*ac[2], ab[0]*ac[1]-ab[1]*ac[0]];
+      const length = Math.hypot(...n) || 1;
+      for (const p of [a,b,c]) {
+        data.push(x+p[0]*sizeX, y+p[1]*sizeY, z+p[2]*sizeZ, n[0]/length, n[1]/length, n[2]/length, red, green, blue);
+      }
+    }
+  }
+
+  function addCylinder(data, x, y, z, radius, height, color, sides = 8) {
+    const [red, green, blue] = Array.isArray(color) ? color : rgb(color);
+    for (let i = 0; i < sides; i++) {
+      const a0 = i / sides * Math.PI * 2;
+      const a1 = (i + 1) / sides * Math.PI * 2;
+      const p0 = [Math.cos(a0), 0, Math.sin(a0)];
+      const p1 = [Math.cos(a1), 0, Math.sin(a1)];
+      const top0 = [x+p0[0]*radius,y+height/2,z+p0[2]*radius];
+      const top1 = [x+p1[0]*radius,y+height/2,z+p1[2]*radius];
+      const bot0 = [x+p0[0]*radius,y-height/2,z+p0[2]*radius];
+      const bot1 = [x+p1[0]*radius,y-height/2,z+p1[2]*radius];
+      const nx = Math.cos((a0+a1)/2), nz = Math.sin((a0+a1)/2);
+      const vertices = [[top0,nx,0,nz],[bot0,nx,0,nz],[bot1,nx,0,nz],[top0,nx,0,nz],[bot1,nx,0,nz],[top1,nx,0,nz]];
+      for (const [p,nxv,nyv,nzv] of vertices) data.push(p[0],p[1],p[2],nxv,nyv,nzv,red,green,blue);
+    }
+  }
+
+  const ground = rgb(0x56594d);
+  const road = rgb(0x363832);
+  const concrete = rgb(0x6a675b);
+  const brick = rgb(0x574a3e);
+  const darkBrick = rgb(0x3b3934);
+  const glass = rgb(0x283631);
+  const rust = rgb(0x80533c);
+  const foliage = rgb(0x34402e);
+
+  addBox(staticData, 0, -.18, 0, 190, .35, 190, ground);
+  addBox(staticData, 0, .01, 0, 15, .04, 190, road);
+  for (let z = -84; z < 90; z += 12) addBox(staticData, 0, .04, z, .16, .025, 4, 0xb39356);
+
+  const buildingPlans = [
+    [-17,-22,17,14,15], [19,-30,20,18,21], [-22,15,22,17,18],
+    [20,23,18,20,13], [-38,-42,22,20,17], [40,-8,23,18,20],
+    [-43,37,22,20,14], [42,43,25,19,19], [-17,51,18,17,12],
+    [16,-57,20,18,16], [54,57,21,24,14]
+  ];
+  buildingPlans.forEach(([x,z,w,d,h], index) => {
+    addBox(staticData, x, h/2, z, w, h, d, index % 2 ? brick : darkBrick);
+    addBox(staticData, x, h+.13, z, w+.45, .26, d+.45, concrete);
+    const floors = Math.floor(h / 3.3);
+    const columns = Math.max(2, Math.floor(w / 3.4));
+    const frontZ = z + d/2 + .035;
+    for (let floor = 0; floor < floors; floor++) {
+      for (let col = 0; col < columns; col++) {
+        const wx = x - w/2 + 1.7 + col*3.4;
+        const wy = 1.7 + floor*3.35;
+        if (wy > h-.7) continue;
+        addBox(staticData, wx, wy, frontZ, 1.35, 1.45, .07, (floor+col+index)%5 ? glass : concrete);
+      }
+    }
+    buildings.push({ x,z,w,d });
+    for (let i = 0; i < 7 + index%5; i++) {
+      const rx = x + (rand()-.5)*w*1.3, rz = z + (rand()-.5)*d*1.6;
+      addBox(staticData, rx,.28,rz,.5+rand()*1.3,.45+rand()*.5,.5+rand()*1.2,i%2?concrete:brick,rand()*Math.PI);
+      obstacles.push({x:rx,z:rz,r:.55});
+    }
+  });
+
+  for (let i = 0; i < 48; i++) {
+    const side = rand() < .5 ? -1 : 1;
+    const x = side * (12 + rand()*57), z = (rand()-.5)*145;
+    if (Math.abs(z) < 13 && Math.abs(x) < 17) continue;
+    addCylinder(staticData,x,2.15,z,.2,4.3,0x40372e,7);
+    for (let c = 0; c < 3; c++) {
+      const cx=x+(rand()-.5)*1.3, cy=3.8+c*.55, cz=z+(rand()-.5)*1.2;
+      addOctahedron(staticData,cx,cy,cz,1.65-c*.12,1.5-c*.1,1.45-c*.08,foliage);
+    }
+  }
+
+  function addCar(x,z,color,yaw) {
+    addBox(staticData,x,.65,z,2.15,.72,4.2,color,yaw);
+    addBox(staticData,x,1.25,z-.05,1.8,.65,2.05,glass,yaw);
+    addBox(staticData,x,1.25,z,1.82,.09,2.12,darkBrick,yaw);
+    for (const side of [-1,1]) for (const end of [-1,1]) {
+      const wx=x+Math.cos(yaw)*side*1.02+Math.sin(yaw)*end*1.3;
+      const wz=z-Math.sin(yaw)*side*1.02+Math.cos(yaw)*end*1.3;
+      addCylinder(staticData,wx,.39,wz,.36,.2,0x242623,10);
+    }
+    obstacles.push({x,z,r:2.05});
+  }
+  addCar(-4.4,10,0x5a5949,-.16);
+  addCar(4.8,-22,0x714c3b,.22);
+  addCar(-5.1,39,0x414b43,.35);
+  addCar(4.5,56,0x77705b,-.12);
+
+  for (let z=-60; z<=65; z+=20) {
+    for (const [x,offset] of [[-9.8,0],[9.8,8]]) {
+      addCylinder(staticData,x,4,z+offset,.11,8,0x393a34,7);
+      addBox(staticData,x,8.08,z+offset,.7,.22,.34,0xb39356);
+    }
+  }
+  [[-10,-9],[ -10,33],[11,-7],[-3,-47]].forEach(([x,z]) => {
+    addCylinder(staticData,x,.6,z,.43,1.2,rust,10);
+  });
+  [[10,17],[10,-41],[-10,53],[4,27]].forEach(([x,z]) => addBox(staticData,x,.57,z,1.05,1.1,1.05,rust,rand()*.3));
+
+  const player = { x:0, z:0, y:0, yaw:0, radius:.48, speed:0, verticalSpeed:0, grounded:true };
+  const zombieStarts = [[-14,-4],[13,11],[-8,30],[16,-43],[29,18],[-30,-35],[0,60]];
+  const zombies = zombieStarts.map(([x,z],index) => ({ x,z,originX:x,originZ:z,phase:index*1.7,speed:.45+rand()*.3,yaw:0 }));
+  const keys = new Set();
+  const camera = { x:0, y:4.5, z:-7, targetX:0, targetY:1.15, targetZ:0, yaw:0, pitch:.34, distance:7.2 };
+  let started = false, dragging = false, lastX = 0, lastY = 0, elapsed = 0, previousTime = 0;
+
+  function bufferFrom(data, usage) {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), usage);
+    return { buffer, count: data.length / 9 };
+  }
+  const staticBuffer = bufferFrom(staticData, gl.STATIC_DRAW);
+  const dynamicBuffer = bufferFrom([], gl.DYNAMIC_DRAW);
+  const stride = 9 * Float32Array.BYTES_PER_ELEMENT;
+
+  function perspective(fov, aspect, near, far) {
+    const f = 1 / Math.tan(fov / 2), nf = 1 / (near - far);
+    return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0]);
+  }
+  function lookAt(eye, target) {
+    let zx=eye[0]-target[0], zy=eye[1]-target[1], zz=eye[2]-target[2];
+    let length=Math.hypot(zx,zy,zz)||1; zx/=length; zy/=length; zz/=length;
+    let xx=-zz, xy=0, xz=zx;
+    length=Math.hypot(xx,xy,xz)||1; xx/=length; xy/=length; xz/=length;
+    const yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
+    return new Float32Array([
+      xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+      -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+      -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+      -(zx*eye[0]+zy*eye[1]+zz*eye[2]),1
+    ]);
+  }
+  function bindBuffer(data) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, data.buffer);
+    gl.enableVertexAttribArray(attributes.position);
+    gl.vertexAttribPointer(attributes.position,3,gl.FLOAT,false,stride,0);
+    gl.enableVertexAttribArray(attributes.normal);
+    gl.vertexAttribPointer(attributes.normal,3,gl.FLOAT,false,stride,3*Float32Array.BYTES_PER_ELEMENT);
+    gl.enableVertexAttribArray(attributes.color);
+    gl.vertexAttribPointer(attributes.color,3,gl.FLOAT,false,stride,6*Float32Array.BYTES_PER_ELEMENT);
+  }
+
+  function addActorBox(data, actor, localX, localY, localZ, w, h, d, color, swing=0) {
+    const c=Math.cos(actor.yaw), s=Math.sin(actor.yaw);
+    const offsetZ=localZ*Math.cos(swing)-localY*Math.sin(swing);
+    const offsetY=localZ*Math.sin(swing)+localY*Math.cos(swing);
+    const cx=actor.x+localX*c+offsetZ*s;
+    const cy=actor.y+localY+offsetY-localY;
+    const cz=actor.z-localX*s+offsetZ*c;
+    addBox(data,cx,cy,cz,w,h,d,color,actor.yaw,swing);
+  }
+
+  function drawActor(actor,time,moving,isZombie=false) {
+    const swing=moving ? Math.sin(time*(isZombie?4.5:9)+(actor.phase||0))*(isZombie?.16:.42) : 0;
+    const torso=isZombie?0x586049:0x343c36;
+    const pants=isZombie?0x403e36:0x343b35;
+    const skin=isZombie?0x8b9471:0x9b8068;
+    addActorBox(dynamicData,actor,0,1.28,0,.7,.82,.4,torso);
+    addActorBox(dynamicData,actor,0,1.34,.22,.56,.58,.08,isZombie?0x49483c:0x665b42);
+    addActorBox(dynamicData,actor,0,2.02,0,.43,.47,.42,skin);
+    addActorBox(dynamicData,actor,0,2.29,0,.49,.13,.49,0x393b34);
+    addActorBox(dynamicData,actor,-.44,1.32,0,.22,.67,.24,torso,-swing*.7-(isZombie?.35:0));
+    addActorBox(dynamicData,actor,.44,1.32,0,.22,.67,.24,torso,swing*.7-(isZombie?.35:0));
+    addActorBox(dynamicData,actor,-.19,.55,.015,.28,.78,.31,pants,swing);
+    addActorBox(dynamicData,actor,.19,.55,.015,.28,.78,.31,pants,-swing);
+    addActorBox(dynamicData,actor,-.19,.12,.09,.3,.18,.45,0x292c28);
+    addActorBox(dynamicData,actor,.19,.12,.09,.3,.18,.45,0x292c28);
+    if (!isZombie) addActorBox(dynamicData,actor,0,1.08,-.25,.4,.24,.12,0x80533c);
+  }
+
+  function blocked(x,z) {
+    if (Math.abs(x)>72 || Math.abs(z)>72) return true;
+    for (const item of obstacles) if ((x-item.x)**2+(z-item.z)**2 < (player.radius+item.r)**2) return true;
+    for (const item of buildings) if (Math.abs(x-item.x)<item.w/2+player.radius && Math.abs(z-item.z)<item.d/2+player.radius) return true;
+    return false;
+  }
+  function updatePlayer(delta) {
+    const fx=Math.sin(camera.yaw), fz=Math.cos(camera.yaw);
+    const rx=fz, rz=-fx;
+    let mx=0,mz=0;
+    if (keys.has("KeyW")||keys.has("ArrowUp")) { mx+=fx; mz+=fz; }
+    if (keys.has("KeyS")||keys.has("ArrowDown")) { mx-=fx; mz-=fz; }
+    if (keys.has("KeyD")||keys.has("ArrowRight")) { mx+=rx; mz+=rz; }
+    if (keys.has("KeyA")||keys.has("ArrowLeft")) { mx-=rx; mz-=rz; }
+    const length=Math.hypot(mx,mz);
+    if (length>0) { mx/=length; mz/=length; }
+    const sprint=length>0&&(keys.has("ShiftLeft")||keys.has("ShiftRight"));
+    player.speed=sprint?7.1:4.2;
+    const dx=mx*player.speed*delta,dz=mz*player.speed*delta;
+    if (!blocked(player.x+dx,player.z)) player.x+=dx;
+    if (!blocked(player.x,player.z+dz)) player.z+=dz;
+    if (length>0) player.yaw=Math.atan2(mx,mz);
+    if (player.grounded&&keys.has("Space")) { player.verticalSpeed=6.3; player.grounded=false; }
+    if (!player.grounded) {
+      player.verticalSpeed-=17*delta;
+      player.y+=player.verticalSpeed*delta;
+      if (player.y<=0) { player.y=0; player.verticalSpeed=0; player.grounded=true; }
+    }
+    if (player.grounded&&length===0) player.speed=0;
+  }
+
+  function updateZombies(delta) {
+    for (const zombie of zombies) {
+      const angle=elapsed*.23+zombie.phase;
+      const tx=zombie.originX+Math.sin(angle)*2.8;
+      const tz=zombie.originZ+Math.cos(angle*.8)*2.8;
+      const dx=tx-zombie.x,dz=tz-zombie.z;
+      const distance=Math.hypot(dx,dz);
+      if (distance>.08) {
+        const step=Math.min(distance,zombie.speed*delta);
+        zombie.x+=dx/distance*step; zombie.z+=dz/distance*step;
+        zombie.yaw=Math.atan2(dx,dz);
+      }
+    }
+  }
+
+  function updateCamera(delta) {
+    const horizontal=Math.cos(camera.pitch)*camera.distance;
+    const targetX=player.x-Math.sin(camera.yaw)*horizontal;
+    const targetY=player.y+1.55+Math.sin(camera.pitch)*camera.distance;
+    const targetZ=player.z-Math.cos(camera.yaw)*horizontal;
+    const smoothing=1-Math.exp(-5*delta);
+    camera.x+=(targetX-camera.x)*smoothing;
+    camera.y+=(targetY-camera.y)*smoothing;
+    camera.z+=(targetZ-camera.z)*smoothing;
+    camera.targetX=player.x; camera.targetY=player.y+1.15; camera.targetZ=player.z;
+  }
+
+  function resize() {
+    const ratio=Math.min(window.devicePixelRatio||1,1.75);
+    const width=Math.max(1,Math.floor(canvas.clientWidth*ratio));
+    const height=Math.max(1,Math.floor(canvas.clientHeight*ratio));
+    if (canvas.width!==width||canvas.height!==height) {
+      canvas.width=width; canvas.height=height;
+      gl.viewport(0,0,width,height);
+    }
+  }
+  function startGame() {
+    started=true;
+    overlay.classList.add("hidden");
+    document.body.classList.add("playing");
+    previousTime=performance.now();
+  }
+  function pauseGame() {
+    started=false;
+    overlay.classList.remove("hidden");
+    startButton.textContent="Resume game";
+    document.body.classList.remove("playing");
+    keys.clear();
+  }
+  startButton.addEventListener("click",startGame);
+  window.addEventListener("keydown",(event) => {
+    if (["Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(event.code)) event.preventDefault();
+    if (event.code==="Escape"&&started) { pauseGame(); return; }
+    keys.add(event.code);
+  });
+  window.addEventListener("keyup",(event) => keys.delete(event.code));
+  window.addEventListener("blur",() => keys.clear());
+  canvas.addEventListener("pointerdown",(event) => {
+    dragging=true; lastX=event.clientX; lastY=event.clientY;
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener("pointerup",() => { dragging=false; });
+  canvas.addEventListener("pointercancel",() => { dragging=false; });
+  canvas.addEventListener("pointermove",(event) => {
+    if (!dragging||!started) return;
+    camera.yaw-=(event.clientX-lastX)*.006;
+    camera.pitch=Math.max(.12,Math.min(.82,camera.pitch+(event.clientY-lastY)*.004));
+    lastX=event.clientX; lastY=event.clientY;
+  });
+  canvas.addEventListener("wheel",(event) => {
+    camera.distance=Math.max(4.2,Math.min(11,camera.distance+event.deltaY*.006));
+  },{passive:true});
+  canvas.addEventListener("contextmenu",(event) => event.preventDefault());
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    resize();
+    const delta=Math.min((now-previousTime)/1000,.05);
+    previousTime=now;
+    elapsed+=delta;
+    if (started) { updatePlayer(delta); updateZombies(delta); }
+    updateCamera(delta);
+    dynamicData.length=0;
+    drawActor(player,elapsed,player.speed>0);
+    zombies.forEach((zombie) => drawActor(zombie,elapsed,true,true));
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(program);
+    gl.uniformMatrix4fv(uniforms.projection,false,perspective(Math.PI/3,canvas.width/canvas.height,.1,220));
+    gl.uniformMatrix4fv(uniforms.view,false,lookAt([camera.x,camera.y,camera.z],[camera.targetX,camera.targetY,camera.targetZ]));
+    gl.uniform3f(uniforms.camera,camera.x,camera.y,camera.z);
+    gl.uniform3f(uniforms.light,-.42,.82,.36);
+    gl.uniform3f(uniforms.fog,.36,.37,.34);
+    bindBuffer(staticBuffer);
+    gl.drawArrays(gl.TRIANGLES,0,staticBuffer.count);
+    gl.bindBuffer(gl.ARRAY_BUFFER,dynamicBuffer.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(dynamicData),gl.DYNAMIC_DRAW);
+    bindBuffer(dynamicBuffer);
+    gl.drawArrays(gl.TRIANGLES,0,dynamicData.length/9);
+  }
+  requestAnimationFrame(frame);
+})();

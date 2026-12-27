@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111713">
+  <meta name="description" content="A third-person survival game prototype set in a ruined city.">
+  <title>LAST LIGHT — Zombie Survival</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #ece9db;
+      --muted: #a6a697;
+      --rust: #dd7952;
+      --line: rgba(236,233,219,.16);
+    }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body { background: #141a17; color: var(--ink); font-family: "Arial Narrow", "Trebuchet MS", sans-serif; user-select: none; }
+    button { font: inherit; }
+    #game { position: fixed; inset: 0; }
+    #game canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+    #game canvas:active { cursor: grabbing; }
+    .grain {
+      position: fixed; z-index: 2; inset: 0; pointer-events: none; opacity: .12;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.92' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.25'/%3E%3C/svg%3E");
+    }
+    .hud {
+      position: fixed; z-index: 3; inset: 0; display: flex; flex-direction: column;
+      justify-content: space-between; padding: clamp(18px,3vw,42px); pointer-events: none;
+      opacity: 0; transition: opacity .4s ease;
+    }
+    body.playing .hud { opacity: 1; }
+    .hud-top, .hud-bottom { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid var(--rust); color: var(--rust); font-size: 17px; }
+    .brand-name { font-size: 18px; font-weight: 800; letter-spacing: .17em; }
+    .brand-sub, .location-label, .micro-label { color: var(--muted); font-size: 9px; letter-spacing: .15em; text-transform: uppercase; }
+    .brand-sub { margin-top: 5px; }
+    .location { text-align: right; }
+    .location-name { margin-top: 5px; font-size: 16px; font-weight: 700; letter-spacing: .09em; }
+    .status { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 7px; color: #dca47f; font-size: 9px; letter-spacing: .13em; }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #d38a5e; box-shadow: 0 0 10px #d38a5e; }
+    .bottom-left { display: flex; flex-direction: column; gap: 8px; }
+    .health-line { display: flex; align-items: center; gap: 12px; }
+    .health-value { font-size: 19px; font-weight: 700; }
+    .health-track { width: 150px; height: 3px; background: rgba(255,255,255,.2); }
+    .health-fill { width: 100%; height: 100%; background: var(--rust); }
+    .objective { color: var(--muted); font-size: 9px; letter-spacing: .1em; }
+    .objective b { color: var(--ink); font-weight: 400; }
+    .controls-hint { max-width: 360px; text-align: right; color: rgba(236,233,219,.78); font-size: 9px; line-height: 1.9; letter-spacing: .06em; }
+    .keycap { display: inline-block; min-width: 19px; padding: 1px 5px; border: 1px solid var(--line); color: var(--ink); text-align: center; }
+    .crosshair { position: fixed; z-index: 3; left: 50%; top: 50%; width: 15px; height: 15px; transform: translate(-50%,-50%); opacity: 0; pointer-events: none; }
+    .crosshair::before, .crosshair::after { content: ""; position: absolute; background: rgba(236,233,219,.75); }
+    .crosshair::before { width: 1px; height: 15px; left: 7px; }
+    .crosshair::after { height: 1px; width: 15px; top: 7px; }
+    body.playing .crosshair { opacity: .7; }
+    .overlay {
+      position: fixed; z-index: 5; inset: 0; display: grid; place-items: center; padding: 24px;
+      background: linear-gradient(90deg,rgba(11,15,13,.76),rgba(11,15,13,.25) 75%),linear-gradient(0deg,rgba(11,15,13,.65),transparent 45%);
+      transition: opacity .4s ease, visibility .4s ease;
+    }
+    .overlay.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+    .panel { width: min(570px,100%); margin-right: auto; margin-left: clamp(0px,7vw,110px); }
+    .eyebrow { display: flex; align-items: center; gap: 10px; color: var(--rust); font-size: 10px; letter-spacing: .22em; text-transform: uppercase; }
+    .eyebrow::before { content: ""; width: 25px; height: 1px; background: var(--rust); }
+    h1 { margin: 17px 0 0; font-size: clamp(58px,9vw,112px); font-weight: 900; line-height: .78; letter-spacing: -.025em; text-transform: uppercase; }
+    h1 span { display: block; color: var(--rust); }
+    .intro { max-width: 390px; margin: 25px 0 0; color: #c0c0b2; font: 13px/1.8 ui-monospace,monospace; }
+    .rule { width: 100%; height: 1px; margin: 25px 0 17px; background: var(--line); }
+    .mission { display: flex; gap: 27px; color: var(--muted); font: 9px/1.8 ui-monospace,monospace; letter-spacing: .09em; text-transform: uppercase; }
+    .mission strong { display: block; margin-bottom: 3px; color: var(--ink); font-size: 10px; font-weight: 500; }
+    .start-row { display: flex; align-items: center; gap: 16px; margin-top: 28px; }
+    .start-button { min-width: 178px; min-height: 48px; padding: 0 22px; border: 0; background: var(--rust); color: #171915; cursor: pointer; font-size: 15px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; transition: background .2s,transform .2s; }
+    .start-button:hover { background: #ed9870; transform: translateY(-2px); }
+    .start-button:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+    .start-note { color: var(--muted); font: 9px/1.7 ui-monospace,monospace; letter-spacing: .05em; }
+    .corner-note { position: absolute; right: clamp(18px,3vw,42px); bottom: clamp(18px,3vw,42px); color: rgba(236,233,219,.55); text-align: right; font: 9px/1.8 ui-monospace,monospace; letter-spacing: .1em; }
+    .error { position: fixed; z-index: 10; inset: 0; display: none; place-items: center; padding: 24px; background: #141a17; color: var(--ink); text-align: center; font: 14px/1.6 ui-monospace,monospace; }
+    .error.visible { display: grid; }
+    .error strong { display: block; margin-bottom: 10px; color: var(--rust); font-size: 27px; letter-spacing: .1em; }
+    @media (max-width:600px) {
+      .hud { padding: 18px; } .brand-name { font-size: 15px; } .location-name { font-size: 13px; }
+      .controls-hint { max-width: 205px; font-size: 8px; } .health-track { width: 90px; }
+      .panel { margin: 0; } .mission { gap: 14px; } .corner-note { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="game" aria-label="3D zombie survival game"></div>
+  <div class="grain" aria-hidden="true"></div>
+  <div class="hud" aria-hidden="true">
+    <div class="hud-top">
+      <div class="brand"><div class="brand-mark">✳</div><div><div class="brand-name">LAST LIGHT</div><div class="brand-sub">SURVIVAL PROTOCOL / 01</div></div></div>
+      <div class="location"><div class="location-label">Current sector</div><div class="location-name">OLD TOWN — DISTRICT 07</div><div class="status"><span class="status-dot"></span>THREAT LEVEL: LOW</div></div>
+    </div>
+    <div class="hud-bottom">
+      <div class="bottom-left"><div class="health-line"><span class="micro-label">Vitality</span><div class="health-track"><div class="health-fill"></div></div><span class="health-value">100</span></div><div class="objective">Objective <b>— Explore the quarantine zone</b></div></div>
+      <div class="controls-hint"><span class="keycap">W</span> <span class="keycap">A</span> <span class="keycap">S</span> <span class="keycap">D</span> MOVE &nbsp; <span class="keycap">SHIFT</span> SPRINT &nbsp; <span class="keycap">SPACE</span> JUMP<br>DRAG TO LOOK &nbsp; SCROLL TO ZOOM &nbsp; <span class="keycap">ESC</span> PAUSE</div>
+    </div>
+  </div>
+  <div class="crosshair" aria-hidden="true"></div>
+  <section class="overlay" id="overlay" aria-label="Game menu">
+    <div class="panel">
+      <div class="eyebrow">Phase 01 &nbsp; / &nbsp; The fall</div>
+      <h1>LAST<span>LIGHT</span></h1>
+      <p class="intro">The city went quiet three days ago. You are not alone out there. Keep moving, keep your head down, and see what remains.</p>
+      <div class="rule"></div>
+      <div class="mission"><div><strong>Mission</strong>Explore the quarantine zone</div><div><strong>Threats spotted</strong>Wanderers in the streets</div><div><strong>Time</strong>Day 03 / 18:42</div></div>
+      <div class="start-row"><button class="start-button" id="start-button" type="button">Enter the zone</button><div class="start-note">WASD to move<br>Mouse drag to look around</div></div>
+    </div>
+    <div class="corner-note">OLD TOWN QUARANTINE ZONE<br>NO EXTRACTION AVAILABLE</div>
+  </section>
+  <div class="error" id="error"><div><strong>GRAPHICS UNAVAILABLE</strong>This game needs a browser with WebGL support. Try updating your browser or enabling hardware acceleration.</div></div>
+  <script src="game.js"></script>
+</body>
+</html>
