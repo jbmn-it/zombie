@@ -105,9 +105,10 @@
     body.playing .map-widget { opacity: 1; visibility: visible; }
     .map-widget-header { display: flex; justify-content: space-between; padding: 1px 2px 6px; color: var(--muted); font: 8px ui-monospace,monospace; letter-spacing: .13em; }
     .map-widget canvas { display: block; width: 100%; aspect-ratio: 1; }
-    .map-toggle { position: fixed; z-index: 4; top: 24px; left: 50%; transform: translateX(-50%); min-height: 31px; padding: 0 11px; border: 1px solid var(--line); background: rgba(17,22,19,.7); color: var(--ink); cursor: pointer; font: 9px ui-monospace,monospace; letter-spacing: .1em; opacity: 0; visibility: hidden; pointer-events: none; }
-    body.playing .map-toggle { opacity: 1; visibility: visible; pointer-events: auto; }
-    .map-toggle:hover { border-color: var(--rust); }
+    .game-tools { position: fixed; z-index: 4; top: 24px; left: 50%; display: flex; gap: 7px; transform: translateX(-50%); opacity: 0; visibility: hidden; transition: opacity .2s,visibility .2s; }
+    body.playing .game-tools { opacity: 1; visibility: visible; }
+    .tool-button { min-height: 31px; padding: 0 11px; border: 1px solid var(--line); background: rgba(17,22,19,.7); color: var(--ink); cursor: pointer; font: 9px ui-monospace,monospace; letter-spacing: .1em; }
+    .tool-button:hover { border-color: var(--rust); }
     .map-overlay { display: none; position: fixed; z-index: 9; inset: 0; place-items: center; padding: 20px; background: rgba(8,11,10,.88); }
     body.map-open .map-overlay { display: grid; }
     .map-dialog { display: grid; grid-template-columns: minmax(0,1fr) 260px; gap: 22px; width: min(900px,100%); max-height: calc(100vh - 40px); overflow: auto; padding: 22px; border: 1px solid var(--line); background: #151b17; }
@@ -137,11 +138,11 @@
       .hud { padding: 18px; } .brand-name { font-size: 15px; } .location-name { font-size: 13px; }
       .controls-hint { max-width: 205px; font-size: 8px; } .health-track { width: 90px; }
       .panel { margin: 0; } .mission { gap: 14px; } .corner-note { display: none; }
-      .map-widget { top: 102px; width: 116px; padding: 5px; }
+      .map-widget { top: 122px; width: 116px; padding: 5px; }
       .map-dialog { grid-template-columns: 1fr; gap: 12px; padding: 14px; }
       .map-missions { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
       .map-missions h3,.map-close { grid-column: 1 / -1; }
-      .map-toggle { top: 82px; left: 19px; transform: none; }
+      .game-tools { top: 82px; left: 19px; transform: none; }
     }
   </style>
 </head>
@@ -167,7 +168,10 @@
     <div class="map-widget-header"><span>NEARBY ZONE</span><span>N ↑</span></div>
     <canvas id="mini-map" width="160" height="160" aria-hidden="true"></canvas>
   </aside>
-  <button class="map-toggle" id="map-toggle" type="button">OPEN MAP [M]</button>
+  <div class="game-tools">
+    <button class="tool-button" id="map-toggle" type="button">MAP [M]</button>
+    <button class="tool-button" id="sound-toggle" type="button" aria-pressed="true">SOUND ON [V]</button>
+  </div>
   <section class="overlay" id="overlay" aria-label="Game menu">
     <div class="panel">
       <div class="eyebrow">Phase 01 &nbsp; / &nbsp; The fall</div>

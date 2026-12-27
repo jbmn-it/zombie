@@ -20,31 +20,54 @@
     uniform mat4 uProjection;
     uniform mat4 uView;
     uniform vec3 uCamera;
+    uniform vec2 uResolution;
+    uniform float uTime;
     varying vec3 vNormal;
     varying vec3 vColor;
     varying float vDistance;
+    varying vec3 vWorldPosition;
+    varying vec3 vViewPosition;
     void main() {
       vec4 worldPosition = vec4(aPosition, 1.0);
       vec4 viewPosition = uView * worldPosition;
       gl_Position = uProjection * viewPosition;
       vNormal = aNormal;
       vColor = aColor;
+      vWorldPosition = aPosition;
+      vViewPosition = viewPosition.xyz;
       vDistance = distance(aPosition, uCamera);
     }
   `;
   const fragmentSource = `
     precision mediump float;
     uniform vec3 uLight;
+    uniform vec3 uLightColor;
+    uniform vec3 uAmbientColor;
     uniform vec3 uFogColor;
+    uniform vec2 uResolution;
+    uniform float uTime;
     varying vec3 vNormal;
     varying vec3 vColor;
     varying float vDistance;
+    varying vec3 vWorldPosition;
+    varying vec3 vViewPosition;
     void main() {
-      float diffuse = max(dot(normalize(vNormal), normalize(uLight)), 0.0);
-      float light = 0.48 + diffuse * 0.68;
-      vec3 litColor = vColor * light;
-      float fog = smoothstep(42.0, 118.0, vDistance);
-      gl_FragColor = vec4(mix(litColor, uFogColor, fog), 1.0);
+      vec3 normal = normalize(vNormal);
+      float diffuse = max(dot(normal, normalize(uLight)), 0.0);
+      float bounce = max(normal.y, 0.0) * 0.08;
+      float surfaceNoise = fract(sin(dot(floor(vWorldPosition.xz * 1.7), vec2(127.1, 311.7))) * 43758.5);
+      vec3 albedo = vColor * (0.96 + (surfaceNoise - 0.5) * 0.09);
+      vec3 litColor = albedo * (uAmbientColor + uLightColor * diffuse + vec3(bounce));
+      vec3 viewDirection = normalize(-vViewPosition);
+      float rim = pow(1.0 - max(dot(normal, viewDirection), 0.0), 3.0);
+      litColor += vec3(0.13, 0.09, 0.055) * rim * 0.12;
+      float fog = smoothstep(46.0, 124.0, vDistance);
+      vec3 haze = uFogColor + vec3(0.014 * sin(uTime * 0.018), 0.008, -0.006);
+      vec3 color = mix(litColor, haze, fog);
+      vec2 screen = gl_FragCoord.xy / max(uResolution, vec2(1.0)) - 0.5;
+      float vignette = 1.0 - 0.17 * smoothstep(0.24, 0.78, length(screen * vec2(1.0, 0.72)));
+      float grain = fract(sin(dot(gl_FragCoord.xy + uTime, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      gl_FragColor = vec4(color * vignette + grain * 0.012, 1.0);
     }
   `;
 
@@ -85,7 +108,11 @@
     view: gl.getUniformLocation(program, "uView"),
     camera: gl.getUniformLocation(program, "uCamera"),
     light: gl.getUniformLocation(program, "uLight"),
-    fog: gl.getUniformLocation(program, "uFogColor")
+    lightColor: gl.getUniformLocation(program, "uLightColor"),
+    ambientColor: gl.getUniformLocation(program, "uAmbientColor"),
+    fog: gl.getUniformLocation(program, "uFogColor"),
+    resolution: gl.getUniformLocation(program, "uResolution"),
+    time: gl.getUniformLocation(program, "uTime")
   };
   gl.useProgram(program);
   gl.enable(gl.DEPTH_TEST);
@@ -277,12 +304,22 @@
   addCar(-5.1,39,0x414b43,.35);
   addCar(4.5,56,0x77705b,-.12);
 
+  const streetLamps=[];
   for (let z=-60; z<=65; z+=20) {
     for (const [x,offset] of [[-9.8,0],[9.8,8]]) {
       addCylinder(staticData,x,4,z+offset,.11,8,0x393a34,7);
       addBox(staticData,x,8.08,z+offset,.7,.22,.34,0xb39356);
+      streetLamps.push({x,y:8.24,z:z+offset,phase:streetLamps.length*1.7});
     }
   }
+  const fireSites=[{x:-10,z:-9,phase:0},{x:11,z:-7,phase:2.1},{x:10,z:17,phase:4.2}];
+  const ashParticles=Array.from({length:42},(_,index)=>({
+    phase:rand()*Math.PI*2,
+    xRate:.7+rand()*.6,
+    zRate:.7+rand()*.6,
+    size:.018+rand()*.022,
+    color:index%3===0?0xb7a982:0x85867d
+  }));
   [[-10,-9],[ -10,33],[11,-7],[-3,-47]].forEach(([x,z]) => {
     addCylinder(staticData,x,.6,z,.43,1.2,rust,10);
   });
@@ -291,12 +328,12 @@
   addBox(staticData,0,.13,68,3.8,.12,3.8,0x837852);
   addBox(staticData,0,.22,68,2.4,.08,2.4,0x363a34);
 
-  const player = { x:0, z:0, y:0, yaw:0, radius:.48, speed:0, verticalSpeed:0, grounded:true, health:100 };
+  const player = { x:0, z:0, y:0, yaw:0, radius:.48, speed:0, verticalSpeed:0, grounded:true, health:100,stepTimer:0 };
   const zombieStarts = [[-14,-4],[13,11],[-8,30],[16,-43],[29,18],[-30,-35],[0,60]];
   const zombies = zombieStarts.map(([x,z],index) => ({
     x,z,originX:x,originZ:z,phase:index*1.7,speed:.45+rand()*.3,yaw:0,
     radius:.38,mode:"patrol",alertTimer:0,searchTimer:0,lastX:x,lastZ:z,attackCooldown:rand()*.7,
-    health:100,alive:true,hitFlash:0
+    health:100,alive:true,hitFlash:0,dying:false,deathTimer:0,groanCooldown:rand()*2
   }));
   const pickupSpawns = [
     {x:2,z:2,kind:"medkit",amount:1,cache:true},
@@ -309,12 +346,13 @@
   ];
   let pickups = pickupSpawns.map((pickup,index) => ({...pickup,phase:index*1.3,collected:false}));
   const inventory = { medkit:1,ammo:8,scrap:0 };
-  let kills=0, cacheCount=0, gameComplete=false, inventoryOpen=false, mapOpen=false, shotCooldown=0, promptTimer=0;
+  let kills=0, cacheCount=0, gameComplete=false, inventoryOpen=false, mapOpen=false, shotCooldown=0, promptTimer=0,gunshotNoiseTimer=0;
   const cacheGoal=3, killGoal=3, extraction={x:0,z:68};
   const keys = new Set();
   const camera = { x:0, y:4.5, z:-7, targetX:0, targetY:1.15, targetZ:0, yaw:0, pitch:.34, distance:7.2 };
   let started = false, dragging = false, lastX = 0, lastY = 0, elapsed = 0, previousTime = 0;
   let gameOver = false, damageTimer = 0, lastThreat = "", pointerMoved = false, pointerStartX = 0, pointerStartY = 0;
+  let soundEnabled=true,audioContext=null,masterGain=null,ambientStarted=false,lastMissionStage=0;
   const healthValue = document.querySelector("#health-value");
   const healthFill = document.querySelector("#health-fill");
   const ammoCount = document.querySelector("#ammo-count");
@@ -334,6 +372,7 @@
   const fullMap = document.querySelector("#full-map");
   const mapOverlay = document.querySelector("#map-overlay");
   const mapToggle = document.querySelector("#map-toggle");
+  const soundToggle = document.querySelector("#sound-toggle");
   const missionName = document.querySelector("#mission-name");
   const missionProgress = document.querySelector("#mission-progress");
   const missionCache = document.querySelector("#mission-cache");
@@ -344,6 +383,116 @@
   const missionExtractProgress = document.querySelector("#mission-extract-progress");
   const useMedkitButton = document.querySelector("#use-medkit");
   const craftMedkitButton = document.querySelector("#craft-medkit");
+
+  function updateSoundButton() {
+    soundToggle.textContent=soundEnabled?"SOUND ON [V]":"SOUND OFF [V]";
+    soundToggle.setAttribute("aria-pressed",String(soundEnabled));
+  }
+  function ensureAudio() {
+    if (!soundEnabled) return;
+    if (!audioContext) {
+      const AudioContextType=window.AudioContext||window.webkitAudioContext;
+      if (!AudioContextType) {
+        soundEnabled=false;
+        updateSoundButton();
+        return;
+      }
+      audioContext=new AudioContextType();
+      masterGain=audioContext.createGain();
+      masterGain.gain.value=0;
+      masterGain.connect(audioContext.destination);
+      if (!ambientStarted) {
+        const buffer=audioContext.createBuffer(1,audioContext.sampleRate*2,audioContext.sampleRate);
+        const channel=buffer.getChannelData(0);
+        for (let i=0;i<channel.length;i++) channel[i]=(Math.random()*2-1)*.32;
+        const wind=audioContext.createBufferSource();
+        const filter=audioContext.createBiquadFilter();
+        const windGain=audioContext.createGain();
+        wind.buffer=buffer;
+        wind.loop=true;
+        filter.type="lowpass";
+        filter.frequency.value=430;
+        windGain.gain.value=.15;
+        wind.connect(filter);
+        filter.connect(windGain);
+        windGain.connect(masterGain);
+        wind.start();
+        const drone=audioContext.createOscillator();
+        const droneGain=audioContext.createGain();
+        drone.type="sine";
+        drone.frequency.value=48;
+        droneGain.gain.value=.035;
+        drone.connect(droneGain);
+        droneGain.connect(masterGain);
+        drone.start();
+        ambientStarted=true;
+      }
+    }
+    if (audioContext.state==="suspended") {
+      const resume=audioContext.resume();
+      if (resume&&typeof resume.catch==="function") resume.catch((error)=>console.error("Audio could not resume.",error));
+    }
+    masterGain.gain.setTargetAtTime(.42,audioContext.currentTime,.12);
+  }
+  function playTone(frequency,duration,volume,type="sine",delay=0,endFrequency=frequency) {
+    if (!soundEnabled||!audioContext||!masterGain) return;
+    const start=audioContext.currentTime+delay;
+    const oscillator=audioContext.createOscillator();
+    const gain=audioContext.createGain();
+    oscillator.type=type;
+    oscillator.frequency.setValueAtTime(frequency,start);
+    oscillator.frequency.exponentialRampToValueAtTime(Math.max(1,endFrequency),start+duration);
+    gain.gain.setValueAtTime(.001,start);
+    gain.gain.exponentialRampToValueAtTime(Math.max(.001,volume),start+.012);
+    gain.gain.exponentialRampToValueAtTime(.001,start+duration);
+    oscillator.connect(gain);
+    gain.connect(masterGain);
+    oscillator.start(start);
+    oscillator.stop(start+duration+.015);
+  }
+  function playNoise(duration,cutoff,volume) {
+    if (!soundEnabled||!audioContext||!masterGain) return;
+    const length=Math.max(1,Math.floor(audioContext.sampleRate*duration));
+    const buffer=audioContext.createBuffer(1,length,audioContext.sampleRate);
+    const channel=buffer.getChannelData(0);
+    for (let i=0;i<length;i++) channel[i]=(Math.random()*2-1)*(1-i/length);
+    const source=audioContext.createBufferSource();
+    const filter=audioContext.createBiquadFilter();
+    const gain=audioContext.createGain();
+    source.buffer=buffer;
+    filter.type="lowpass";
+    filter.frequency.value=cutoff;
+    gain.gain.setValueAtTime(volume,audioContext.currentTime);
+    gain.gain.exponentialRampToValueAtTime(.001,audioContext.currentTime+duration);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGain);
+    source.start();
+  }
+  function playFootstep() {
+    playNoise(.075,320,.12);
+    playTone(78,.07,.045,"triangle",0,54);
+  }
+  function playGunshot() {
+    playNoise(.19,1850,.42);
+    playTone(118,.16,.22,"triangle",0,48);
+  }
+  function playPickup() {
+    playTone(570,.12,.09,"sine");
+    playTone(790,.16,.08,"sine",.09);
+  }
+  function playZombieGroan() {
+    const pitch=66+Math.random()*24;
+    playTone(pitch,.65,.12,"sawtooth",0,pitch*.72);
+    playTone(pitch*1.48,.42,.035,"triangle",.04,pitch*1.2);
+  }
+  function playMissionComplete() {
+    [440,554,659].forEach((frequency,index)=>playTone(frequency,.28,.1,"sine",index*.13));
+  }
+  function playImpact() {
+    playNoise(.2,520,.28);
+    playTone(92,.2,.12,"sawtooth",0,42);
+  }
 
   function bufferFrom(data, usage) {
     const buffer = gl.createBuffer();
@@ -362,7 +511,7 @@
   function lookAt(eye, target) {
     let zx=eye[0]-target[0], zy=eye[1]-target[1], zz=eye[2]-target[2];
     let length=Math.hypot(zx,zy,zz)||1; zx/=length; zy/=length; zz/=length;
-    let xx=-zz, xy=0, xz=zx;
+    let xx=zz, xy=0, xz=-zx;
     length=Math.hypot(xx,xy,xz)||1; xx/=length; xy/=length; xz/=length;
     const yx=zy*xz-zz*xy, yy=zz*xx-zx*xz, yz=zx*xy-zy*xx;
     return new Float32Array([
@@ -393,26 +542,36 @@
   }
 
   function drawActor(actor,time,moving,isZombie=false) {
-    const swing=moving ? Math.sin(time*(isZombie?4.5:9)+(actor.phase||0))*(isZombie?.16:.42) : 0;
+    const phase=actor.phase||0;
+    const gaitRate=isZombie?5.8:actor.speed>6?11.5:8;
+    const swing=moving ? Math.sin(time*gaitRate+phase)*(isZombie?.34:actor.speed>6?.78:.48) : 0;
     const attacking=isZombie&&actor.mode==="attack";
+    const falling=isZombie&&actor.dying;
+    const bob=moving?Math.abs(Math.sin(time*gaitRate*2+phase))*.045:
+      isZombie?Math.sin(time*2+phase)*.025:0;
+    const pose={...actor,y:actor.y+bob,yaw:actor.yaw+(isZombie?Math.sin(time*1.7+phase)*.035:0)};
+    const leftArm=attacking?1.12:moving?-swing*.62-(isZombie?.28:0):isZombie?-.14+Math.sin(time*1.6+phase)*.045:0;
+    const rightArm=attacking?.98:moving?swing*.62-(isZombie?.28:0):isZombie?-.14+Math.sin(time*1.6+phase+1)*.045:0;
+    const fallTilt=falling?actor.fallAngle:attacking?-.08:0;
     const torso=isZombie?(actor.hitFlash>0?0xe3c7a2:0x586049):0x343c36;
     const pants=isZombie?0x403e36:0x343b35;
     const skin=isZombie?0x8b9471:0x9b8068;
-    addActorBox(dynamicData,actor,0,1.28,0,.7,.82,.4,torso);
-    addActorBox(dynamicData,actor,0,1.34,.22,.56,.58,.08,isZombie?0x49483c:0x665b42);
-    addActorBox(dynamicData,actor,0,2.02,0,.43,.47,.42,skin);
-    addActorBox(dynamicData,actor,0,2.29,0,.49,.13,.49,0x393b34);
-    addActorBox(dynamicData,actor,-.44,1.32,0,.22,.67,.24,torso,attacking?1.05:-swing*.7-(isZombie?.35:0));
-    addActorBox(dynamicData,actor,.44,1.32,0,.22,.67,.24,torso,attacking?1.05:swing*.7-(isZombie?.35:0));
-    addActorBox(dynamicData,actor,-.19,.55,.015,.28,.78,.31,pants,swing);
-    addActorBox(dynamicData,actor,.19,.55,.015,.28,.78,.31,pants,-swing);
-    addActorBox(dynamicData,actor,-.19,.12,.09,.3,.18,.45,0x292c28);
-    addActorBox(dynamicData,actor,.19,.12,.09,.3,.18,.45,0x292c28);
+    addActorBox(dynamicData,pose,0,1.28,0,.7,.82,.4,torso,fallTilt);
+    addActorBox(dynamicData,pose,0,1.34,.22,.56,.58,.08,isZombie?0x49483c:0x665b42,fallTilt);
+    addActorBox(dynamicData,pose,0,2.02,0,.43,.47,.42,skin,fallTilt);
+    addActorBox(dynamicData,pose,0,2.29,0,.49,.13,.49,0x393b34,fallTilt);
+    addActorBox(dynamicData,pose,-.44,1.32,attacking?.16:0,.22,.67,.24,torso,leftArm+fallTilt);
+    addActorBox(dynamicData,pose,.44,1.32,attacking?.16:0,.22,.67,.24,torso,rightArm+fallTilt);
+    addActorBox(dynamicData,pose,-.19,.55,.015,.28,.78,.31,pants,swing+fallTilt);
+    addActorBox(dynamicData,pose,.19,.55,.015,.28,.78,.31,pants,-swing+fallTilt);
+    addActorBox(dynamicData,pose,-.19,.12,.09,.3,.18,.45,0x292c28,fallTilt);
+    addActorBox(dynamicData,pose,.19,.12,.09,.3,.18,.45,0x292c28,fallTilt);
     if (!isZombie) {
-      addActorBox(dynamicData,actor,0,1.08,-.25,.4,.24,.12,0x80533c);
-      addActorBox(dynamicData,actor,.34,1.16,.24,.16,.15,.48,0x292c28);
-      addActorBox(dynamicData,actor,.34,1.16,.58,.07,.07,.34,0x626252);
-      if (actor.muzzleTimer>0) addActorBox(dynamicData,actor,.34,1.16,.8,.16,.16,.18,0xdca45e);
+      const jumpArm=actor.y>.08?-.55:0;
+      addActorBox(dynamicData,pose,0,1.08,-.25,.4,.24,.12,0x80533c);
+      addActorBox(dynamicData,pose,.34,1.16,.24,.16,.15,.48,0x292c28,jumpArm);
+      addActorBox(dynamicData,pose,.34,1.16,.58,.07,.07,.34,0x626252,jumpArm);
+      if (actor.muzzleTimer>0) addActorBox(dynamicData,pose,.34,1.16,.8,.16,.16,.18,0xdca45e,jumpArm);
     }
   }
 
@@ -438,6 +597,28 @@
     addBox(dynamicData,extraction.x,2.8,extraction.z,.9*pulse,.12,.12,0xb9b988);
     addBox(dynamicData,extraction.x,2.8,extraction.z,.12,.12,.9*pulse,0xb9b988);
     addBox(dynamicData,extraction.x,.45,extraction.z,1.4,.08,1.4,0x8d916d);
+  }
+  function drawAtmosphere() {
+    for (const lamp of streetLamps) {
+      const flicker=.82+.18*Math.sin(elapsed*8+lamp.phase);
+      addOctahedron(dynamicData,lamp.x,lamp.y,lamp.z,.12*flicker,.19*flicker,.12*flicker,0xe3c384);
+    }
+    for (const fire of fireSites) {
+      const flicker=.82+.18*Math.sin(elapsed*13+fire.phase);
+      addOctahedron(dynamicData,fire.x,.92+.08*flicker,fire.z,.2*flicker,.42*flicker,.2*flicker,0xb95632);
+      addOctahedron(dynamicData,fire.x+.035,.78+.06*flicker,fire.z,.11*flicker,.24*flicker,.11*flicker,0xe09a4a);
+      for (let spark=0;spark<2;spark++) {
+        const drift=elapsed*(.42+spark*.17)+fire.phase+spark*2.4;
+        addOctahedron(dynamicData,fire.x+Math.sin(drift)*.3,.9+(drift%1.8),fire.z+Math.cos(drift)*.25,.035,.05,.035,0xc88b4e);
+      }
+    }
+    for (const ash of ashParticles) {
+      const angle=ash.phase+elapsed*.035;
+      const x=player.x+Math.sin(angle)*12*ash.xRate;
+      const z=player.z+Math.cos(angle)*12*ash.zRate;
+      const y=.7+((elapsed*.22+ash.phase*1.7)%4.5);
+      addOctahedron(dynamicData,x,y,z,ash.size,ash.size*1.35,ash.size,ash.color);
+    }
   }
 
   function blocked(x,z,radius=player.radius) {
@@ -468,6 +649,13 @@
       player.y+=player.verticalSpeed*delta;
       if (player.y<=0) { player.y=0; player.verticalSpeed=0; player.grounded=true; }
     }
+    if (length>0&&player.grounded) {
+      player.stepTimer-=delta;
+      if (player.stepTimer<=0) {
+        playFootstep();
+        player.stepTimer=sprint?.3:.43;
+      }
+    } else player.stepTimer=0;
   }
 
   function hasLineOfSight(x,z) {
@@ -506,6 +694,9 @@
   function updateMissions() {
     const cachesComplete=cacheCount>=cacheGoal;
     const killsComplete=kills>=killGoal;
+    const stage=gameComplete?3:killsComplete?2:cachesComplete?1:0;
+    if (stage>lastMissionStage) playMissionComplete();
+    lastMissionStage=stage;
     missionCache.classList.toggle("complete",cachesComplete);
     missionClear.classList.toggle("complete",killsComplete);
     missionExtract.classList.toggle("complete",gameComplete);
@@ -587,6 +778,7 @@
     pickup.collected=true;
     inventory[pickup.kind]+=pickup.amount;
     if (pickup.cache) cacheCount++;
+    playPickup();
     inventoryPrompt.dataset.temporary="true";
     setPrompt(`${pickup.kind.toUpperCase()} +${pickup.amount} ADDED`,850);
     updateInventory();
@@ -614,6 +806,7 @@
     if (inventory.medkit===0||player.health>=100) return;
     inventory.medkit--;
     player.health=Math.min(100,player.health+40);
+    playTone(390,.18,.08,"sine",0,620);
     updateInventory();
     setPrompt("MEDKIT USED · +40 VITALITY",900);
   }
@@ -622,6 +815,7 @@
     if (inventory.scrap<2||inventory.medkit>=5) return;
     inventory.scrap-=2;
     inventory.medkit++;
+    playTone(280,.12,.09,"square",0,560);
     updateInventory();
     setPrompt("MEDKIT CRAFTED",900);
   }
@@ -654,10 +848,13 @@
     player.muzzleTimer=.09;
     player.yaw=camera.yaw;
     if (inventory.ammo<=0) {
+      playTone(165,.13,.06,"square",0,90);
       setPrompt("OUT OF AMMO — SCAVENGE FOR ROUNDS",850);
       return;
     }
     inventory.ammo--;
+    playGunshot();
+    gunshotNoiseTimer=.7;
     updateInventory();
     const dx=Math.sin(camera.yaw),dz=Math.cos(camera.yaw);
     let target=null,targetDistance=Infinity;
@@ -682,6 +879,9 @@
     window.setTimeout(() => crosshair.classList.remove("hit"),130);
     if (target.health<=0) {
       target.alive=false;
+      target.dying=true;
+      target.deathTimer=.85;
+      target.fallAngle=0;
       target.mode="dead";
       kills++;
       pickups.push({x:target.x,z:target.z,kind:"scrap",amount:1,phase:elapsed,collected:false,cache:false});
@@ -695,6 +895,8 @@
 
   function damagePlayer(amount) {
     player.health=Math.max(0,player.health-amount);
+    camera.shake=.42;
+    playImpact();
     updateHealth();
     damageFlash.classList.add("show");
     window.clearTimeout(damageTimer);
@@ -755,15 +957,26 @@
   }
 
   function updateZombies(delta) {
+    gunshotNoiseTimer=Math.max(0,gunshotNoiseTimer-delta);
     for (const zombie of zombies) {
       if (gameOver||gameComplete) break;
-      if (!zombie.alive) continue;
+      if (!zombie.alive) {
+        if (zombie.dying) {
+          zombie.deathTimer=Math.max(0,zombie.deathTimer-delta);
+          zombie.fallAngle=1.35*(1-zombie.deathTimer/.85);
+          if (zombie.deathTimer===0) zombie.dying=false;
+        }
+        continue;
+      }
+      zombie.moving=false;
+      zombie.groanCooldown=Math.max(0,zombie.groanCooldown-delta);
+      const previousMode=zombie.mode;
       zombie.attackCooldown=Math.max(0,zombie.attackCooldown-delta);
       zombie.hitFlash=Math.max(0,zombie.hitFlash-delta);
       const dx=player.x-zombie.x,dz=player.z-zombie.z;
       const distance=Math.hypot(dx,dz);
       const visible=distance<=17&&hasLineOfSight(zombie.x,zombie.z);
-      const noiseRange=player.speed>6?26:player.speed>0?8:0;
+      const noiseRange=gunshotNoiseTimer>0?32:player.speed>6?26:player.speed>0?8:0;
       const heard=distance<=noiseRange;
 
       if (visible) {
@@ -790,6 +1003,10 @@
         if (zombie.searchTimer<=0) zombie.mode="patrol";
       } else if (zombie.mode==="attack") {
         zombie.mode="patrol";
+      }
+      if (zombie.mode==="chase"&&previousMode!=="chase"&&zombie.groanCooldown===0) {
+        playZombieGroan();
+        zombie.groanCooldown=4.5;
       }
 
       let targetX,targetZ,speed=zombie.speed;
@@ -818,7 +1035,11 @@
       }
       if (gameOver) break;
       if (zombie.mode==="attack") zombie.yaw=Math.atan2(dx,dz);
-      else moveZombie(zombie,targetX,targetZ,delta,speed);
+      else {
+        const beforeX=zombie.x,beforeZ=zombie.z;
+        moveZombie(zombie,targetX,targetZ,delta,speed);
+        zombie.moving=Math.hypot(zombie.x-beforeX,zombie.z-beforeZ)>.002;
+      }
     }
     updateThreatLabel();
   }
@@ -832,6 +1053,7 @@
     camera.x+=(targetX-camera.x)*smoothing;
     camera.y+=(targetY-camera.y)*smoothing;
     camera.z+=(targetZ-camera.z)*smoothing;
+    camera.shake=Math.max(0,(camera.shake||0)-delta*1.7);
     camera.targetX=player.x+Math.sin(camera.yaw)*2.5;
     camera.targetY=player.y+1.35;
     camera.targetZ=player.z+Math.cos(camera.yaw)*2.5;
@@ -925,8 +1147,15 @@
       gl.viewport(0,0,width,height);
     }
   }
+  function toggleSound() {
+    soundEnabled=!soundEnabled;
+    updateSoundButton();
+    if (soundEnabled) ensureAudio();
+    else if (audioContext&&masterGain) masterGain.gain.setTargetAtTime(0,audioContext.currentTime,.08);
+  }
   function startGame() {
     if (gameOver||gameComplete) resetRun();
+    ensureAudio();
     started=true;
     overlay.classList.add("hidden");
     document.body.classList.add("playing");
@@ -938,13 +1167,16 @@
     inventoryOpen=false;
     mapOpen=false;
     player.x=0; player.z=0; player.y=0;
-    player.speed=0; player.verticalSpeed=0; player.grounded=true; player.health=100; player.muzzleTimer=0;
+    player.speed=0; player.verticalSpeed=0; player.grounded=true; player.health=100; player.muzzleTimer=0; player.stepTimer=0;
     player.yaw=0;
     camera.yaw=0; camera.pitch=.34; camera.distance=7.2;
     camera.x=0; camera.y=4.5; camera.z=-7;
+    camera.shake=0;
     shotCooldown=0;
+    gunshotNoiseTimer=0;
     kills=0;
     cacheCount=0;
+    lastMissionStage=0;
     inventory.medkit=1; inventory.ammo=8; inventory.scrap=0;
     pickups=pickupSpawns.map((pickup,index) => ({...pickup,phase:index*1.3,collected:false}));
     for (const zombie of zombies) {
@@ -952,7 +1184,7 @@
       zombie.mode="patrol"; zombie.alertTimer=0; zombie.searchTimer=0;
       zombie.lastX=zombie.originX; zombie.lastZ=zombie.originZ;
       zombie.attackCooldown=rand()*.7;
-      zombie.health=100; zombie.alive=true; zombie.hitFlash=0;
+      zombie.health=100; zombie.alive=true; zombie.hitFlash=0; zombie.dying=false; zombie.deathTimer=0; zombie.fallAngle=0; zombie.groanCooldown=rand()*2;
     }
     objectiveText.textContent="— Stay alert and survive the quarantine zone";
     menuTitle.innerHTML="LAST<span>LIGHT</span>";
@@ -977,13 +1209,15 @@
     keys.clear();
   }
   startButton.addEventListener("click",startGame);
+  soundToggle.addEventListener("click",toggleSound);
   useMedkitButton.addEventListener("click",useMedkit);
   craftMedkitButton.addEventListener("click",craftMedkit);
   document.querySelector("#close-inventory").addEventListener("click",() => toggleInventory(false));
   mapToggle.addEventListener("click",() => toggleMap());
   document.querySelector("#close-map").addEventListener("click",() => toggleMap(false));
   window.addEventListener("keydown",(event) => {
-    if (["Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","KeyI","KeyM","KeyE","KeyH","KeyF"].includes(event.code)) event.preventDefault();
+    if (["Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","KeyI","KeyM","KeyE","KeyH","KeyF","KeyV"].includes(event.code)) event.preventDefault();
+    if (event.code==="KeyV"&&!event.repeat) { toggleSound(); return; }
     if (event.code==="KeyI"&&!event.repeat&&started) { toggleInventory(); return; }
     if (event.code==="KeyM"&&!event.repeat&&started) { toggleMap(); return; }
     if (mapOpen) {
@@ -1044,18 +1278,27 @@
     updateCamera(delta);
     dynamicData.length=0;
     drawActor(player,elapsed,player.speed>0);
-    zombies.forEach((zombie) => { if (zombie.alive) drawActor(zombie,elapsed,true,true); });
+    zombies.forEach((zombie) => { if (zombie.alive||zombie.dying) drawActor(zombie,elapsed,zombie.alive&&zombie.moving,true); });
     pickups.forEach(drawPickup);
     drawExtraction();
+    drawAtmosphere();
     drawMap(mapWidget,34);
     if (mapOpen) drawMap(fullMap,72);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.useProgram(program);
     gl.uniformMatrix4fv(uniforms.projection,false,perspective(Math.PI/3,canvas.width/canvas.height,.1,220));
-    gl.uniformMatrix4fv(uniforms.view,false,lookAt([camera.x,camera.y,camera.z],[camera.targetX,camera.targetY,camera.targetZ]));
-    gl.uniform3f(uniforms.camera,camera.x,camera.y,camera.z);
-    gl.uniform3f(uniforms.light,-.42,.82,.36);
+    const shake=camera.shake||0;
+    const eyeX=camera.x+Math.sin(elapsed*53)*shake*.035;
+    const eyeY=camera.y+Math.cos(elapsed*41)*shake*.025;
+    const eyeZ=camera.z;
+    gl.uniformMatrix4fv(uniforms.view,false,lookAt([eyeX,eyeY,eyeZ],[camera.targetX,camera.targetY,camera.targetZ]));
+    gl.uniform3f(uniforms.camera,eyeX,eyeY,eyeZ);
+    gl.uniform3f(uniforms.light,-.42+.025*Math.sin(elapsed*.03),.82,.36);
+    gl.uniform3f(uniforms.lightColor,.88,.75+.025*Math.sin(elapsed*.12),.61);
+    gl.uniform3f(uniforms.ambientColor,.34,.35,.32);
     gl.uniform3f(uniforms.fog,.36,.37,.34);
+    gl.uniform2f(uniforms.resolution,canvas.width,canvas.height);
+    gl.uniform1f(uniforms.time,elapsed);
     bindBuffer(staticBuffer);
     gl.drawArrays(gl.TRIANGLES,0,staticBuffer.count);
     gl.bindBuffer(gl.ARRAY_BUFFER,dynamicBuffer.buffer);
