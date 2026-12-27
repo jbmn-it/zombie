@@ -279,19 +279,42 @@
   const zombieStarts = [[-14,-4],[13,11],[-8,30],[16,-43],[29,18],[-30,-35],[0,60]];
   const zombies = zombieStarts.map(([x,z],index) => ({
     x,z,originX:x,originZ:z,phase:index*1.7,speed:.45+rand()*.3,yaw:0,
-    radius:.38,mode:"patrol",alertTimer:0,searchTimer:0,lastX:x,lastZ:z,attackCooldown:rand()*.7
+    radius:.38,mode:"patrol",alertTimer:0,searchTimer:0,lastX:x,lastZ:z,attackCooldown:rand()*.7,
+    health:100,alive:true,hitFlash:0
   }));
+  const pickupSpawns = [
+    {x:2,z:2,kind:"medkit",amount:1},
+    {x:-5,z:-10,kind:"ammo",amount:8},
+    {x:5,z:15,kind:"scrap",amount:2},
+    {x:-10,z:28,kind:"ammo",amount:8},
+    {x:8,z:-36,kind:"scrap",amount:2},
+    {x:-6,z:48,kind:"medkit",amount:1},
+    {x:11,z:54,kind:"ammo",amount:8}
+  ];
+  let pickups = pickupSpawns.map((pickup,index) => ({...pickup,phase:index*1.3,collected:false}));
+  const inventory = { medkit:1,ammo:8,scrap:0 };
+  let kills=0, gameComplete=false, inventoryOpen=false, shotCooldown=0, promptTimer=0;
   const keys = new Set();
   const camera = { x:0, y:4.5, z:-7, targetX:0, targetY:1.15, targetZ:0, yaw:0, pitch:.34, distance:7.2 };
   let started = false, dragging = false, lastX = 0, lastY = 0, elapsed = 0, previousTime = 0;
-  let gameOver = false, damageTimer = 0, lastThreat = "";
+  let gameOver = false, damageTimer = 0, lastThreat = "", pointerMoved = false, pointerStartX = 0, pointerStartY = 0;
   const healthValue = document.querySelector("#health-value");
   const healthFill = document.querySelector("#health-fill");
+  const ammoCount = document.querySelector("#ammo-count");
+  const packAmmoCount = document.querySelector("#pack-ammo-count");
+  const medkitCount = document.querySelector("#medkit-count");
+  const scrapCount = document.querySelector("#scrap-count");
+  const killsCount = document.querySelector("#kills-count");
   const threatLabel = document.querySelector("#threat-label");
   const menuTitle = document.querySelector("#menu-title");
   const menuCopy = document.querySelector("#menu-copy");
   const objectiveText = document.querySelector("#objective-text");
   const damageFlash = document.querySelector("#damage-flash");
+  const inventoryPanel = document.querySelector("#inventory-panel");
+  const inventoryPrompt = document.querySelector("#interaction-prompt");
+  const crosshair = document.querySelector(".crosshair");
+  const useMedkitButton = document.querySelector("#use-medkit");
+  const craftMedkitButton = document.querySelector("#craft-medkit");
 
   function bufferFrom(data, usage) {
     const buffer = gl.createBuffer();
@@ -343,7 +366,7 @@
   function drawActor(actor,time,moving,isZombie=false) {
     const swing=moving ? Math.sin(time*(isZombie?4.5:9)+(actor.phase||0))*(isZombie?.16:.42) : 0;
     const attacking=isZombie&&actor.mode==="attack";
-    const torso=isZombie?0x586049:0x343c36;
+    const torso=isZombie?(actor.hitFlash>0?0xe3c7a2:0x586049):0x343c36;
     const pants=isZombie?0x403e36:0x343b35;
     const skin=isZombie?0x8b9471:0x9b8068;
     addActorBox(dynamicData,actor,0,1.28,0,.7,.82,.4,torso);
@@ -356,7 +379,27 @@
     addActorBox(dynamicData,actor,.19,.55,.015,.28,.78,.31,pants,-swing);
     addActorBox(dynamicData,actor,-.19,.12,.09,.3,.18,.45,0x292c28);
     addActorBox(dynamicData,actor,.19,.12,.09,.3,.18,.45,0x292c28);
-    if (!isZombie) addActorBox(dynamicData,actor,0,1.08,-.25,.4,.24,.12,0x80533c);
+    if (!isZombie) {
+      addActorBox(dynamicData,actor,0,1.08,-.25,.4,.24,.12,0x80533c);
+      addActorBox(dynamicData,actor,.34,1.16,.24,.16,.15,.48,0x292c28);
+      addActorBox(dynamicData,actor,.34,1.16,.58,.07,.07,.34,0x626252);
+      if (actor.muzzleTimer>0) addActorBox(dynamicData,actor,.34,1.16,.8,.16,.16,.18,0xdca45e);
+    }
+  }
+
+  function drawPickup(pickup) {
+    if (pickup.collected) return;
+    const y=.65+Math.sin(elapsed*2.2+pickup.phase)*.12;
+    if (pickup.kind==="medkit") {
+      addBox(dynamicData,pickup.x,y,pickup.z,.7,.48,.58,0xc9c5ad,elapsed*.25);
+      addBox(dynamicData,pickup.x,y+.15,pickup.z,.26,.08,.1,0xb84d3f,elapsed*.25);
+      addBox(dynamicData,pickup.x,y+.15,pickup.z,.08,.08,.3,0xb84d3f,elapsed*.25);
+    } else if (pickup.kind==="ammo") {
+      addBox(dynamicData,pickup.x,y,pickup.z,.62,.48,.52,0xb28c4f,elapsed*.2);
+      addBox(dynamicData,pickup.x,y+.02,pickup.z,.66,.12,.14,0x34362e,elapsed*.2);
+    } else {
+      addOctahedron(dynamicData,pickup.x,y,pickup.z,.4,.38,.4,0x899087);
+    }
   }
 
   function blocked(x,z,radius=player.radius) {
@@ -404,6 +447,162 @@
     healthValue.textContent=String(Math.ceil(player.health));
     healthFill.style.width=`${Math.max(0,player.health)}%`;
     healthFill.style.background=player.health<=30?"#bd5746":"";
+    if (useMedkitButton) useMedkitButton.disabled=inventory.medkit===0||player.health>=100;
+  }
+
+  function updateInventory() {
+    ammoCount.textContent=String(inventory.ammo);
+    packAmmoCount.textContent=String(inventory.ammo);
+    medkitCount.textContent=String(inventory.medkit);
+    scrapCount.textContent=String(inventory.scrap);
+    killsCount.textContent=String(kills);
+    useMedkitButton.disabled=inventory.medkit===0||player.health>=100;
+    craftMedkitButton.disabled=inventory.scrap<2||inventory.medkit>=5;
+    updateHealth();
+  }
+
+  function setPrompt(message,duration=0) {
+    inventoryPrompt.textContent=message;
+    inventoryPrompt.classList.toggle("visible",Boolean(message));
+    inventoryPrompt.dataset.temporary=duration?"true":"";
+    window.clearTimeout(promptTimer);
+    if (message&&duration) promptTimer=window.setTimeout(() => {
+      inventoryPrompt.classList.remove("visible");
+      inventoryPrompt.dataset.temporary="";
+    },duration);
+  }
+
+  function nearestPickup() {
+    let nearest=null,nearestDistance=2.35;
+    for (const pickup of pickups) {
+      if (pickup.collected) continue;
+      const distance=Math.hypot(player.x-pickup.x,player.z-pickup.z);
+      if (distance<nearestDistance&&hasLineOfSight(pickup.x,pickup.z)) {
+        nearest=pickup;
+        nearestDistance=distance;
+      }
+    }
+    return nearest;
+  }
+
+  function updateInteractionPrompt() {
+    const pickup=nearestPickup();
+    if (!pickup) {
+      if (!inventoryPrompt.dataset.temporary) setPrompt("");
+      return;
+    }
+    inventoryPrompt.dataset.temporary="";
+    const names={medkit:"MEDKIT",ammo:"RIFLE AMMO",scrap:"SCRAP"};
+    setPrompt(`[E] COLLECT ${names[pickup.kind]} +${pickup.amount}`);
+  }
+
+  function collectPickup() {
+    const pickup=nearestPickup();
+    if (!pickup) {
+      inventoryPrompt.dataset.temporary="true";
+      setPrompt("NO SUPPLIES IN REACH",900);
+      return;
+    }
+    pickup.collected=true;
+    inventory[pickup.kind]+=pickup.amount;
+    inventoryPrompt.dataset.temporary="true";
+    setPrompt(`${pickup.kind.toUpperCase()} +${pickup.amount} ADDED`,850);
+    updateInventory();
+  }
+
+  function toggleInventory(open=!inventoryOpen) {
+    inventoryOpen=open;
+    document.body.classList.toggle("inventory-open",inventoryOpen);
+    inventoryPanel.setAttribute("aria-hidden",String(!inventoryOpen));
+    keys.clear();
+    player.speed=0;
+    if (inventoryOpen) {
+      inventoryPrompt.dataset.temporary="";
+      setPrompt("");
+      updateInventory();
+      useMedkitButton.focus();
+    } else if (started) {
+      canvas.focus({preventScroll:true});
+    }
+  }
+
+  function useMedkit() {
+    if (inventory.medkit===0||player.health>=100) return;
+    inventory.medkit--;
+    player.health=Math.min(100,player.health+40);
+    updateInventory();
+    setPrompt("MEDKIT USED · +40 VITALITY",900);
+  }
+
+  function craftMedkit() {
+    if (inventory.scrap<2||inventory.medkit>=5) return;
+    inventory.scrap-=2;
+    inventory.medkit++;
+    updateInventory();
+    setPrompt("MEDKIT CRAFTED",900);
+  }
+
+  function completeRun() {
+    gameComplete=true;
+    started=false;
+    inventoryOpen=false;
+    keys.clear();
+    document.body.classList.remove("playing","inventory-open","defeated");
+    document.body.classList.add("victory");
+    inventoryPanel.setAttribute("aria-hidden","true");
+    menuTitle.innerHTML="ZONE<span>SECURED</span>";
+    menuCopy.textContent="The last wanderer has fallen. For now, the quarantine zone belongs to you.";
+    objectiveText.textContent="— Zone secured";
+    startButton.textContent="Start another run";
+    overlay.classList.remove("hidden");
+    updateThreatLabel();
+  }
+
+  function shoot() {
+    if (!started||inventoryOpen||gameOver||gameComplete) return;
+    const now=performance.now();
+    if (now<shotCooldown) return;
+    shotCooldown=now+360;
+    player.muzzleTimer=.09;
+    player.yaw=camera.yaw;
+    if (inventory.ammo<=0) {
+      setPrompt("OUT OF AMMO — SCAVENGE FOR ROUNDS",850);
+      return;
+    }
+    inventory.ammo--;
+    updateInventory();
+    const dx=Math.sin(camera.yaw),dz=Math.cos(camera.yaw);
+    let target=null,targetDistance=Infinity;
+    for (const zombie of zombies) {
+      if (!zombie.alive) continue;
+      const zx=zombie.x-player.x,zz=zombie.z-player.z;
+      const forward=zx*dx+zz*dz;
+      const distance=Math.hypot(zx,zz);
+      const lateral=Math.abs(zx*dz-zz*dx);
+      if (forward>0&&forward<28&&lateral<.6+forward*.035&&distance<targetDistance&&hasLineOfSight(zombie.x,zombie.z)) {
+        target=zombie;
+        targetDistance=distance;
+      }
+    }
+    if (!target) {
+      setPrompt("SHOT MISSED",450);
+      return;
+    }
+    target.health-=50;
+    target.hitFlash=.18;
+    crosshair.classList.add("hit");
+    window.setTimeout(() => crosshair.classList.remove("hit"),130);
+    if (target.health<=0) {
+      target.alive=false;
+      target.mode="dead";
+      kills++;
+      pickups.push({x:target.x,z:target.z,kind:"scrap",amount:1,phase:elapsed,collected:false});
+      setPrompt("WANDERER ELIMINATED · +1 SCRAP",900);
+      updateInventory();
+      if (kills===zombies.length) completeRun();
+    } else {
+      setPrompt("HIT CONFIRMED",400);
+    }
   }
 
   function damagePlayer(amount) {
@@ -415,8 +614,10 @@
     if (player.health===0) {
       gameOver=true;
       started=false;
+      inventoryOpen=false;
       keys.clear();
-      document.body.classList.remove("playing");
+      document.body.classList.remove("playing","inventory-open");
+      inventoryPanel.setAttribute("aria-hidden","true");
       document.body.classList.add("defeated");
       menuTitle.innerHTML="YOU WERE<span>OVERRUN</span>";
       menuCopy.textContent="The quarantine zone has claimed another survivor. Catch your breath and try a different route.";
@@ -427,9 +628,11 @@
   }
 
   function updateThreatLabel() {
-    const hunting=zombies.filter((zombie) => zombie.mode==="chase"||zombie.mode==="attack").length;
-    const searching=zombies.some((zombie) => zombie.mode==="investigate"||zombie.mode==="search");
-    const status=gameOver?"THREAT LEVEL: OVERRUN":
+    const living=zombies.filter((zombie) => zombie.alive);
+    const hunting=living.filter((zombie) => zombie.mode==="chase"||zombie.mode==="attack").length;
+    const searching=living.some((zombie) => zombie.mode==="investigate"||zombie.mode==="search");
+    const status=gameComplete?"THREAT LEVEL: CLEARED":
+      gameOver?"THREAT LEVEL: OVERRUN":
       hunting>2?"THREAT LEVEL: HIGH":
       hunting>0?"THREAT LEVEL: HUNTED":
       searching?"THREAT LEVEL: ALERT":"THREAT LEVEL: LOW";
@@ -463,8 +666,10 @@
 
   function updateZombies(delta) {
     for (const zombie of zombies) {
-      if (gameOver) break;
+      if (gameOver||gameComplete) break;
+      if (!zombie.alive) continue;
       zombie.attackCooldown=Math.max(0,zombie.attackCooldown-delta);
+      zombie.hitFlash=Math.max(0,zombie.hitFlash-delta);
       const dx=player.x-zombie.x,dz=player.z-zombie.z;
       const distance=Math.hypot(dx,dz);
       const visible=distance<=17&&hasLineOfSight(zombie.x,zombie.z);
@@ -521,6 +726,7 @@
         damagePlayer(7);
         zombie.attackCooldown=1.6;
       }
+      if (gameOver) break;
       if (zombie.mode==="attack") zombie.yaw=Math.atan2(dx,dz);
       else moveZombie(zombie,targetX,targetZ,delta,speed);
     }
@@ -536,7 +742,9 @@
     camera.x+=(targetX-camera.x)*smoothing;
     camera.y+=(targetY-camera.y)*smoothing;
     camera.z+=(targetZ-camera.z)*smoothing;
-    camera.targetX=player.x; camera.targetY=player.y+1.15; camera.targetZ=player.z;
+    camera.targetX=player.x+Math.sin(camera.yaw)*2.5;
+    camera.targetY=player.y+1.35;
+    camera.targetZ=player.z+Math.cos(camera.yaw)*2.5;
   }
 
   function resize() {
@@ -549,7 +757,7 @@
     }
   }
   function startGame() {
-    if (gameOver) resetRun();
+    if (gameOver||gameComplete) resetRun();
     started=true;
     overlay.classList.add("hidden");
     document.body.classList.add("playing");
@@ -557,46 +765,75 @@
   }
   function resetRun() {
     gameOver=false;
-    player.x=0; player.z=0; player.y=0; player.yaw=0;
-    player.speed=0; player.verticalSpeed=0; player.grounded=true; player.health=100;
+    gameComplete=false;
+    inventoryOpen=false;
+    player.x=0; player.z=0; player.y=0;
+    player.speed=0; player.verticalSpeed=0; player.grounded=true; player.health=100; player.muzzleTimer=0;
+    player.yaw=0;
+    camera.yaw=0; camera.pitch=.34; camera.distance=7.2;
+    camera.x=0; camera.y=4.5; camera.z=-7;
+    shotCooldown=0;
+    kills=0;
+    inventory.medkit=1; inventory.ammo=8; inventory.scrap=0;
+    pickups=pickupSpawns.map((pickup,index) => ({...pickup,phase:index*1.3,collected:false}));
     for (const zombie of zombies) {
       zombie.x=zombie.originX; zombie.z=zombie.originZ; zombie.yaw=0;
       zombie.mode="patrol"; zombie.alertTimer=0; zombie.searchTimer=0;
       zombie.lastX=zombie.originX; zombie.lastZ=zombie.originZ;
       zombie.attackCooldown=rand()*.7;
+      zombie.health=100; zombie.alive=true; zombie.hitFlash=0;
     }
     objectiveText.textContent="— Stay alert and survive the quarantine zone";
     menuTitle.innerHTML="LAST<span>LIGHT</span>";
     menuCopy.textContent="The city went quiet three days ago. You are not alone out there. Keep moving, keep your head down, and see what remains.";
     startButton.textContent="Enter the zone";
-    document.body.classList.remove("defeated");
+    document.body.classList.remove("defeated","victory","inventory-open");
+    inventoryPanel.setAttribute("aria-hidden","true");
     lastThreat="";
-    updateHealth();
+    updateInventory();
   }
   function pauseGame() {
+    if (inventoryOpen) toggleInventory(false);
     started=false;
     overlay.classList.remove("hidden");
     startButton.textContent="Resume game";
     document.body.classList.remove("playing");
+    setPrompt("");
     keys.clear();
   }
   startButton.addEventListener("click",startGame);
+  useMedkitButton.addEventListener("click",useMedkit);
+  craftMedkitButton.addEventListener("click",craftMedkit);
+  document.querySelector("#close-inventory").addEventListener("click",() => toggleInventory(false));
   window.addEventListener("keydown",(event) => {
-    if (["Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(event.code)) event.preventDefault();
+    if (["Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","KeyI","KeyE","KeyH","KeyF"].includes(event.code)) event.preventDefault();
+    if (event.code==="KeyI"&&!event.repeat&&started) { toggleInventory(); return; }
+    if (inventoryOpen) {
+      if (event.code==="Escape") toggleInventory(false);
+      return;
+    }
     if (event.code==="Escape"&&started) { pauseGame(); return; }
     if (!started) return;
+    if (event.repeat&&(event.code==="KeyE"||event.code==="KeyH"||event.code==="KeyF")) return;
+    if (event.code==="KeyE") { collectPickup(); return; }
+    if (event.code==="KeyH") { useMedkit(); return; }
+    if (event.code==="KeyF") { shoot(); return; }
     keys.add(event.code);
   });
   window.addEventListener("keyup",(event) => keys.delete(event.code));
   window.addEventListener("blur",() => keys.clear());
   canvas.addEventListener("pointerdown",(event) => {
+    if (!started||inventoryOpen) return;
     dragging=true; lastX=event.clientX; lastY=event.clientY;
+    pointerStartX=event.clientX; pointerStartY=event.clientY;
+    pointerMoved=false;
     canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener("pointerup",() => { dragging=false; });
   canvas.addEventListener("pointercancel",() => { dragging=false; });
   canvas.addEventListener("pointermove",(event) => {
-    if (!dragging||!started) return;
+    if (!dragging||!started||inventoryOpen) return;
+    if (Math.hypot(event.clientX-pointerStartX,event.clientY-pointerStartY)>4) pointerMoved=true;
     camera.yaw-=(event.clientX-lastX)*.006;
     camera.pitch=Math.max(.12,Math.min(.82,camera.pitch+(event.clientY-lastY)*.004));
     lastX=event.clientX; lastY=event.clientY;
@@ -605,6 +842,10 @@
     camera.distance=Math.max(4.2,Math.min(11,camera.distance+event.deltaY*.006));
   },{passive:true});
   canvas.addEventListener("contextmenu",(event) => event.preventDefault());
+  canvas.addEventListener("click",() => {
+    if (!pointerMoved) shoot();
+    pointerMoved=false;
+  });
 
   function frame(now) {
     requestAnimationFrame(frame);
@@ -612,11 +853,17 @@
     const delta=Math.min((now-previousTime)/1000,.05);
     previousTime=now;
     elapsed+=delta;
-    if (started) { updatePlayer(delta); updateZombies(delta); }
+    if (started&&!inventoryOpen) {
+      updatePlayer(delta);
+      updateZombies(delta);
+      updateInteractionPrompt();
+      player.muzzleTimer=Math.max(0,(player.muzzleTimer||0)-delta);
+    }
     updateCamera(delta);
     dynamicData.length=0;
     drawActor(player,elapsed,player.speed>0);
-    zombies.forEach((zombie) => drawActor(zombie,elapsed,true,true));
+    zombies.forEach((zombie) => { if (zombie.alive) drawActor(zombie,elapsed,true,true); });
+    pickups.forEach(drawPickup);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.useProgram(program);
     gl.uniformMatrix4fv(uniforms.projection,false,perspective(Math.PI/3,canvas.width/canvas.height,.1,220));
@@ -631,5 +878,7 @@
     bindBuffer(dynamicBuffer);
     gl.drawArrays(gl.TRIANGLES,0,dynamicData.length/9);
   }
+  updateInventory();
+  updateThreatLabel();
   requestAnimationFrame(frame);
 })();
