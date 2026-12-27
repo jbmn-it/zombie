@@ -45,7 +45,9 @@
     .health-line { display: flex; align-items: center; gap: 12px; }
     .health-value { font-size: 19px; font-weight: 700; }
     .health-track { width: 150px; height: 3px; background: rgba(255,255,255,.2); }
-    .health-fill { width: 100%; height: 100%; background: var(--rust); }
+    .health-fill { width: 100%; height: 100%; background: var(--rust); transition: width .25s ease,background .25s ease; }
+    .damage-flash { position: fixed; z-index: 2; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center,transparent 35%,rgba(150,35,24,.5)); transition: opacity .15s ease; }
+    .damage-flash.show { opacity: 1; }
     .objective { color: var(--muted); font-size: 9px; letter-spacing: .1em; }
     .objective b { color: var(--ink); font-weight: 400; }
     .controls-hint { max-width: 360px; text-align: right; color: rgba(236,233,219,.78); font-size: 9px; line-height: 1.9; letter-spacing: .06em; }
@@ -79,6 +81,8 @@
     .error { position: fixed; z-index: 10; inset: 0; display: none; place-items: center; padding: 24px; background: #141a17; color: var(--ink); text-align: center; font: 14px/1.6 ui-monospace,monospace; }
     .error.visible { display: grid; }
     .error strong { display: block; margin-bottom: 10px; color: var(--rust); font-size: 27px; letter-spacing: .1em; }
+    body.defeated .overlay { background: linear-gradient(90deg,rgba(25,10,9,.84),rgba(25,10,9,.3) 75%),linear-gradient(0deg,rgba(25,10,9,.7),transparent 45%); }
+    body.defeated h1 span { color: #bd5746; }
     @media (max-width:600px) {
       .hud { padding: 18px; } .brand-name { font-size: 15px; } .location-name { font-size: 13px; }
       .controls-hint { max-width: 205px; font-size: 8px; } .health-track { width: 90px; }
@@ -92,10 +96,10 @@
   <div class="hud" aria-hidden="true">
     <div class="hud-top">
       <div class="brand"><div class="brand-mark">✳</div><div><div class="brand-name">LAST LIGHT</div><div class="brand-sub">SURVIVAL PROTOCOL / 01</div></div></div>
-      <div class="location"><div class="location-label">Current sector</div><div class="location-name">OLD TOWN — DISTRICT 07</div><div class="status"><span class="status-dot"></span>THREAT LEVEL: LOW</div></div>
+      <div class="location"><div class="location-label">Current sector</div><div class="location-name">OLD TOWN — DISTRICT 07</div><div class="status"><span class="status-dot"></span><span id="threat-label">THREAT LEVEL: LOW</span></div></div>
     </div>
     <div class="hud-bottom">
-      <div class="bottom-left"><div class="health-line"><span class="micro-label">Vitality</span><div class="health-track"><div class="health-fill"></div></div><span class="health-value">100</span></div><div class="objective">Objective <b>— Explore the quarantine zone</b></div></div>
+      <div class="bottom-left"><div class="health-line"><span class="micro-label">Vitality</span><div class="health-track"><div class="health-fill" id="health-fill"></div></div><span class="health-value" id="health-value">100</span></div><div class="objective">Objective <b id="objective-text">— Stay alert and survive the quarantine zone</b></div></div>
       <div class="controls-hint"><span class="keycap">W</span> <span class="keycap">A</span> <span class="keycap">S</span> <span class="keycap">D</span> MOVE &nbsp; <span class="keycap">SHIFT</span> SPRINT &nbsp; <span class="keycap">SPACE</span> JUMP<br>DRAG TO LOOK &nbsp; SCROLL TO ZOOM &nbsp; <span class="keycap">ESC</span> PAUSE</div>
     </div>
   </div>
@@ -103,14 +107,15 @@
   <section class="overlay" id="overlay" aria-label="Game menu">
     <div class="panel">
       <div class="eyebrow">Phase 01 &nbsp; / &nbsp; The fall</div>
-      <h1>LAST<span>LIGHT</span></h1>
-      <p class="intro">The city went quiet three days ago. You are not alone out there. Keep moving, keep your head down, and see what remains.</p>
+      <h1 id="menu-title">LAST<span>LIGHT</span></h1>
+      <p class="intro" id="menu-copy">The city went quiet three days ago. You are not alone out there. Keep moving, keep your head down, and see what remains.</p>
       <div class="rule"></div>
-      <div class="mission"><div><strong>Mission</strong>Explore the quarantine zone</div><div><strong>Threats spotted</strong>Wanderers in the streets</div><div><strong>Time</strong>Day 03 / 18:42</div></div>
-      <div class="start-row"><button class="start-button" id="start-button" type="button">Enter the zone</button><div class="start-note">WASD to move<br>Mouse drag to look around</div></div>
+      <div class="mission"><div><strong>Mission</strong>Survive the quarantine zone</div><div><strong>Threats spotted</strong>Hunters respond to sound</div><div><strong>Time</strong>Day 03 / 18:42</div></div>
+      <div class="start-row"><button class="start-button" id="start-button" type="button">Enter the zone</button><div class="start-note">Move quietly to stay unseen<br>Run to escape a chase</div></div>
     </div>
     <div class="corner-note">OLD TOWN QUARANTINE ZONE<br>NO EXTRACTION AVAILABLE</div>
   </section>
+  <div class="damage-flash" id="damage-flash" aria-hidden="true"></div>
   <div class="error" id="error"><div><strong>GRAPHICS UNAVAILABLE</strong>This game needs a browser with WebGL support. Try updating your browser or enabling hardware acceleration.</div></div>
   <script src="game.js"></script>
 </body>

@@ -177,10 +177,29 @@
   const glass = rgb(0x283631);
   const rust = rgb(0x80533c);
   const foliage = rgb(0x34402e);
+  const asphaltPatch = rgb(0x292d2a);
+  const warningYellow = rgb(0xc1954d);
 
   addBox(staticData, 0, -.18, 0, 190, .35, 190, ground);
   addBox(staticData, 0, .01, 0, 15, .04, 190, road);
+  for (const side of [-1, 1]) {
+    addBox(staticData, side*9.1, .035, 0, 3.2, .09, 190, concrete);
+    addBox(staticData, side*7.55, .06, 0, .22, .13, 190, 0x777365);
+  }
   for (let z = -84; z < 90; z += 12) addBox(staticData, 0, .04, z, .16, .025, 4, 0xb39356);
+  for (const z of [-34, 24, 62]) {
+    for (let x = -6; x <= 6; x += 2) addBox(staticData,x,.045,z,.85,.025,1.7,0x888576);
+  }
+  for (const [x,z,width,depth,angle] of [
+    [-5,-14,2.4,.16,-.4],[3,-39,3,.18,.28],[-2,47,2.2,.16,-.55],[5,8,2.8,.14,.48]
+  ]) addBox(staticData,x,.045,z,width,.025,depth,asphaltPatch,angle);
+
+  for (const [x,z,angle] of [[-2,28,0],[4,-48,.1],[-5,58,-.12]]) {
+    addBox(staticData,x,.48,z,4.6,.85,.46,concrete,angle);
+    addBox(staticData,x,.94,z,4.55,.08,.49,warningYellow,angle);
+    addBox(staticData,x,.49,z,4.35,.18,.5,darkBrick,angle);
+    obstacles.push({ x,z,r:2.65 });
+  }
 
   const buildingPlans = [
     [-17,-22,17,14,15], [19,-30,20,18,21], [-22,15,22,17,18],
@@ -200,6 +219,14 @@
         const wy = 1.7 + floor*3.35;
         if (wy > h-.7) continue;
         addBox(staticData, wx, wy, frontZ, 1.35, 1.45, .07, (floor+col+index)%5 ? glass : concrete);
+      }
+    }
+    const sideX=x+w/2+.035;
+    for (let floor=0; floor<floors; floor++) {
+      for (let col=0; col<Math.max(2,Math.floor(d/4.2)); col++) {
+        const wz=z-d/2+2.2+col*4.2;
+        const wy=1.7+floor*3.35;
+        if (wy<=h-.7) addBox(staticData,sideX,wy,wz,.07,1.35,1.55,(floor+col+index)%4?glass:concrete);
       }
     }
     buildings.push({ x,z,w,d });
@@ -248,12 +275,23 @@
   });
   [[10,17],[10,-41],[-10,53],[4,27]].forEach(([x,z]) => addBox(staticData,x,.57,z,1.05,1.1,1.05,rust,rand()*.3));
 
-  const player = { x:0, z:0, y:0, yaw:0, radius:.48, speed:0, verticalSpeed:0, grounded:true };
+  const player = { x:0, z:0, y:0, yaw:0, radius:.48, speed:0, verticalSpeed:0, grounded:true, health:100 };
   const zombieStarts = [[-14,-4],[13,11],[-8,30],[16,-43],[29,18],[-30,-35],[0,60]];
-  const zombies = zombieStarts.map(([x,z],index) => ({ x,z,originX:x,originZ:z,phase:index*1.7,speed:.45+rand()*.3,yaw:0 }));
+  const zombies = zombieStarts.map(([x,z],index) => ({
+    x,z,originX:x,originZ:z,phase:index*1.7,speed:.45+rand()*.3,yaw:0,
+    radius:.38,mode:"patrol",alertTimer:0,searchTimer:0,lastX:x,lastZ:z,attackCooldown:rand()*.7
+  }));
   const keys = new Set();
   const camera = { x:0, y:4.5, z:-7, targetX:0, targetY:1.15, targetZ:0, yaw:0, pitch:.34, distance:7.2 };
   let started = false, dragging = false, lastX = 0, lastY = 0, elapsed = 0, previousTime = 0;
+  let gameOver = false, damageTimer = 0, lastThreat = "";
+  const healthValue = document.querySelector("#health-value");
+  const healthFill = document.querySelector("#health-fill");
+  const threatLabel = document.querySelector("#threat-label");
+  const menuTitle = document.querySelector("#menu-title");
+  const menuCopy = document.querySelector("#menu-copy");
+  const objectiveText = document.querySelector("#objective-text");
+  const damageFlash = document.querySelector("#damage-flash");
 
   function bufferFrom(data, usage) {
     const buffer = gl.createBuffer();
@@ -304,6 +342,7 @@
 
   function drawActor(actor,time,moving,isZombie=false) {
     const swing=moving ? Math.sin(time*(isZombie?4.5:9)+(actor.phase||0))*(isZombie?.16:.42) : 0;
+    const attacking=isZombie&&actor.mode==="attack";
     const torso=isZombie?0x586049:0x343c36;
     const pants=isZombie?0x403e36:0x343b35;
     const skin=isZombie?0x8b9471:0x9b8068;
@@ -311,8 +350,8 @@
     addActorBox(dynamicData,actor,0,1.34,.22,.56,.58,.08,isZombie?0x49483c:0x665b42);
     addActorBox(dynamicData,actor,0,2.02,0,.43,.47,.42,skin);
     addActorBox(dynamicData,actor,0,2.29,0,.49,.13,.49,0x393b34);
-    addActorBox(dynamicData,actor,-.44,1.32,0,.22,.67,.24,torso,-swing*.7-(isZombie?.35:0));
-    addActorBox(dynamicData,actor,.44,1.32,0,.22,.67,.24,torso,swing*.7-(isZombie?.35:0));
+    addActorBox(dynamicData,actor,-.44,1.32,0,.22,.67,.24,torso,attacking?1.05:-swing*.7-(isZombie?.35:0));
+    addActorBox(dynamicData,actor,.44,1.32,0,.22,.67,.24,torso,attacking?1.05:swing*.7-(isZombie?.35:0));
     addActorBox(dynamicData,actor,-.19,.55,.015,.28,.78,.31,pants,swing);
     addActorBox(dynamicData,actor,.19,.55,.015,.28,.78,.31,pants,-swing);
     addActorBox(dynamicData,actor,-.19,.12,.09,.3,.18,.45,0x292c28);
@@ -320,10 +359,10 @@
     if (!isZombie) addActorBox(dynamicData,actor,0,1.08,-.25,.4,.24,.12,0x80533c);
   }
 
-  function blocked(x,z) {
+  function blocked(x,z,radius=player.radius) {
     if (Math.abs(x)>72 || Math.abs(z)>72) return true;
-    for (const item of obstacles) if ((x-item.x)**2+(z-item.z)**2 < (player.radius+item.r)**2) return true;
-    for (const item of buildings) if (Math.abs(x-item.x)<item.w/2+player.radius && Math.abs(z-item.z)<item.d/2+player.radius) return true;
+    for (const item of obstacles) if ((x-item.x)**2+(z-item.z)**2 < (radius+item.r)**2) return true;
+    for (const item of buildings) if (Math.abs(x-item.x)<item.w/2+radius && Math.abs(z-item.z)<item.d/2+radius) return true;
     return false;
   }
   function updatePlayer(delta) {
@@ -337,7 +376,7 @@
     const length=Math.hypot(mx,mz);
     if (length>0) { mx/=length; mz/=length; }
     const sprint=length>0&&(keys.has("ShiftLeft")||keys.has("ShiftRight"));
-    player.speed=sprint?7.1:4.2;
+    player.speed=length===0?0:(sprint?7.1:4.2);
     const dx=mx*player.speed*delta,dz=mz*player.speed*delta;
     if (!blocked(player.x+dx,player.z)) player.x+=dx;
     if (!blocked(player.x,player.z+dz)) player.z+=dz;
@@ -348,22 +387,144 @@
       player.y+=player.verticalSpeed*delta;
       if (player.y<=0) { player.y=0; player.verticalSpeed=0; player.grounded=true; }
     }
-    if (player.grounded&&length===0) player.speed=0;
+  }
+
+  function hasLineOfSight(x,z) {
+    const dx=player.x-x,dz=player.z-z;
+    const distance=Math.hypot(dx,dz);
+    const steps=Math.ceil(distance*1.5);
+    for (let step=1;step<steps;step++) {
+      const t=step/steps, px=x+dx*t, pz=z+dz*t;
+      if (buildings.some((item) => Math.abs(px-item.x)<item.w/2 && Math.abs(pz-item.z)<item.d/2)) return false;
+    }
+    return true;
+  }
+
+  function updateHealth() {
+    healthValue.textContent=String(Math.ceil(player.health));
+    healthFill.style.width=`${Math.max(0,player.health)}%`;
+    healthFill.style.background=player.health<=30?"#bd5746":"";
+  }
+
+  function damagePlayer(amount) {
+    player.health=Math.max(0,player.health-amount);
+    updateHealth();
+    damageFlash.classList.add("show");
+    window.clearTimeout(damageTimer);
+    damageTimer=window.setTimeout(() => damageFlash.classList.remove("show"),180);
+    if (player.health===0) {
+      gameOver=true;
+      started=false;
+      keys.clear();
+      document.body.classList.remove("playing");
+      document.body.classList.add("defeated");
+      menuTitle.innerHTML="YOU WERE<span>OVERRUN</span>";
+      menuCopy.textContent="The quarantine zone has claimed another survivor. Catch your breath and try a different route.";
+      objectiveText.textContent="— Run ended";
+      startButton.textContent="Restart run";
+      overlay.classList.remove("hidden");
+    }
+  }
+
+  function updateThreatLabel() {
+    const hunting=zombies.filter((zombie) => zombie.mode==="chase"||zombie.mode==="attack").length;
+    const searching=zombies.some((zombie) => zombie.mode==="investigate"||zombie.mode==="search");
+    const status=gameOver?"THREAT LEVEL: OVERRUN":
+      hunting>2?"THREAT LEVEL: HIGH":
+      hunting>0?"THREAT LEVEL: HUNTED":
+      searching?"THREAT LEVEL: ALERT":"THREAT LEVEL: LOW";
+    if (status!==lastThreat) {
+      threatLabel.textContent=status;
+      lastThreat=status;
+    }
+  }
+
+  function moveZombie(zombie,targetX,targetZ,delta,speed) {
+    const dx=targetX-zombie.x,dz=targetZ-zombie.z;
+    const distance=Math.hypot(dx,dz);
+    if (distance<.12) return;
+    const heading=Math.atan2(dx,dz);
+    const offsets=[0,.48,-.48,.95,-.95,1.48,-1.48,2.15,-2.15,Math.PI];
+    const step=Math.min(distance,speed*delta);
+    let chosen=null;
+    for (const offset of offsets) {
+      const angle=heading+offset;
+      const vx=Math.sin(angle),vz=Math.cos(angle);
+      if (!blocked(zombie.x+vx*step,zombie.z+vz*step,zombie.radius)) {
+        chosen={angle,vx,vz};
+        break;
+      }
+    }
+    if (!chosen) return;
+    zombie.x+=chosen.vx*step;
+    zombie.z+=chosen.vz*step;
+    zombie.yaw=chosen.angle;
   }
 
   function updateZombies(delta) {
     for (const zombie of zombies) {
-      const angle=elapsed*.23+zombie.phase;
-      const tx=zombie.originX+Math.sin(angle)*2.8;
-      const tz=zombie.originZ+Math.cos(angle*.8)*2.8;
-      const dx=tx-zombie.x,dz=tz-zombie.z;
+      if (gameOver) break;
+      zombie.attackCooldown=Math.max(0,zombie.attackCooldown-delta);
+      const dx=player.x-zombie.x,dz=player.z-zombie.z;
       const distance=Math.hypot(dx,dz);
-      if (distance>.08) {
-        const step=Math.min(distance,zombie.speed*delta);
-        zombie.x+=dx/distance*step; zombie.z+=dz/distance*step;
-        zombie.yaw=Math.atan2(dx,dz);
+      const visible=distance<=17&&hasLineOfSight(zombie.x,zombie.z);
+      const noiseRange=player.speed>6?26:player.speed>0?8:0;
+      const heard=distance<=noiseRange;
+
+      if (visible) {
+        zombie.lastX=player.x;
+        zombie.lastZ=player.z;
+        zombie.alertTimer=5;
+        zombie.searchTimer=0;
+        zombie.mode=distance<1.65&&player.y<.55?"attack":"chase";
+      } else if (heard) {
+        zombie.lastX=player.x;
+        zombie.lastZ=player.z;
+        zombie.alertTimer=4;
+        if (zombie.mode==="patrol"||zombie.mode==="search"||zombie.mode==="attack") zombie.mode="investigate";
+      } else if (zombie.mode==="attack") {
+        zombie.mode="chase";
+      } else if (zombie.alertTimer>0) {
+        zombie.alertTimer=Math.max(0,zombie.alertTimer-delta);
+        if (zombie.alertTimer===0) {
+          zombie.mode="search";
+          zombie.searchTimer=3;
+        }
+      } else if (zombie.mode==="search") {
+        zombie.searchTimer-=delta;
+        if (zombie.searchTimer<=0) zombie.mode="patrol";
+      } else if (zombie.mode==="attack") {
+        zombie.mode="patrol";
       }
+
+      let targetX,targetZ,speed=zombie.speed;
+      if (zombie.mode==="chase"||zombie.mode==="attack"||zombie.mode==="investigate") {
+        targetX=zombie.lastX;
+        targetZ=zombie.lastZ;
+        speed=zombie.mode==="investigate"?.9:1.5;
+        if (zombie.mode==="investigate"&&Math.hypot(targetX-zombie.x,targetZ-zombie.z)<1.4) {
+          zombie.mode="search";
+          zombie.searchTimer=3;
+        }
+      } else if (zombie.mode==="search") {
+        const searchAngle=elapsed*.7+zombie.phase;
+        targetX=zombie.lastX+Math.sin(searchAngle)*3;
+        targetZ=zombie.lastZ+Math.cos(searchAngle)*3;
+        speed=.75;
+      } else {
+        const patrolAngle=elapsed*.23+zombie.phase;
+        targetX=zombie.originX+Math.sin(patrolAngle)*2.8;
+        targetZ=zombie.originZ+Math.cos(patrolAngle*.8)*2.8;
+      }
+
+      if (zombie.mode==="attack"&&zombie.attackCooldown===0) {
+        damagePlayer(7);
+        zombie.attackCooldown=1.6;
+      }
+      if (zombie.mode==="attack") zombie.yaw=Math.atan2(dx,dz);
+      else moveZombie(zombie,targetX,targetZ,delta,speed);
     }
+    updateThreatLabel();
   }
 
   function updateCamera(delta) {
@@ -388,10 +549,29 @@
     }
   }
   function startGame() {
+    if (gameOver) resetRun();
     started=true;
     overlay.classList.add("hidden");
     document.body.classList.add("playing");
     previousTime=performance.now();
+  }
+  function resetRun() {
+    gameOver=false;
+    player.x=0; player.z=0; player.y=0; player.yaw=0;
+    player.speed=0; player.verticalSpeed=0; player.grounded=true; player.health=100;
+    for (const zombie of zombies) {
+      zombie.x=zombie.originX; zombie.z=zombie.originZ; zombie.yaw=0;
+      zombie.mode="patrol"; zombie.alertTimer=0; zombie.searchTimer=0;
+      zombie.lastX=zombie.originX; zombie.lastZ=zombie.originZ;
+      zombie.attackCooldown=rand()*.7;
+    }
+    objectiveText.textContent="— Stay alert and survive the quarantine zone";
+    menuTitle.innerHTML="LAST<span>LIGHT</span>";
+    menuCopy.textContent="The city went quiet three days ago. You are not alone out there. Keep moving, keep your head down, and see what remains.";
+    startButton.textContent="Enter the zone";
+    document.body.classList.remove("defeated");
+    lastThreat="";
+    updateHealth();
   }
   function pauseGame() {
     started=false;
@@ -404,6 +584,7 @@
   window.addEventListener("keydown",(event) => {
     if (["Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(event.code)) event.preventDefault();
     if (event.code==="Escape"&&started) { pauseGame(); return; }
+    if (!started) return;
     keys.add(event.code);
   });
   window.addEventListener("keyup",(event) => keys.delete(event.code));

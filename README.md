@@ -1,6 +1,6 @@
 # LAST LIGHT — Zombie Survival
 
-Phase 1 is a playable, browser-based third-person game prototype. It includes a low-poly ruined city, an animated player character, wandering zombies, a follow camera, and keyboard movement. Rendering uses the browser's built-in WebGL API; there are no third-party runtime dependencies.
+The browser-based third-person prototype features an expanded ruined city, an animated player character, and zombies that patrol, detect players by sight and sound, investigate, pursue, avoid obstacles, and attack at close range. Attacks reduce player vitality; survive or restart after being overrun. Rendering uses the browser's built-in WebGL API, with no third-party runtime dependencies.
 
 ## Run
 
@@ -21,4 +21,4 @@ Then open `http://localhost:8000`.
 - **Mouse wheel** — zoom
 - **Escape** — pause / resume
 
-The prototype is desktop-first. Combat, inventory, and survival systems are not part of Phase 1.
+Keep your distance from zombies: running is louder and attracts them from farther away. The prototype is desktop-first; weapons and inventory are not implemented yet.
