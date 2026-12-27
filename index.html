@@ -98,6 +98,35 @@
     .inventory-action:hover:not(:disabled) { border-color: var(--rust); color: var(--rust); }
     .inventory-action:disabled { opacity: .38; cursor: not-allowed; }
     .inventory-help { margin: 16px 0 0; color: var(--muted); font: 9px/1.7 ui-monospace,monospace; }
+    .mission-tracker { margin-top: 2px; }
+    .mission-kicker { color: var(--rust); font: 8px ui-monospace,monospace; letter-spacing: .14em; text-transform: uppercase; }
+    .mission-line { margin-top: 4px; color: var(--ink); font: 10px ui-monospace,monospace; letter-spacing: .04em; }
+    .map-widget { position: fixed; z-index: 3; top: 108px; right: clamp(18px,3vw,42px); width: 152px; padding: 7px; border: 1px solid var(--line); background: rgba(17,22,19,.78); opacity: 0; visibility: hidden; transition: opacity .3s,visibility .3s; pointer-events: none; }
+    body.playing .map-widget { opacity: 1; visibility: visible; }
+    .map-widget-header { display: flex; justify-content: space-between; padding: 1px 2px 6px; color: var(--muted); font: 8px ui-monospace,monospace; letter-spacing: .13em; }
+    .map-widget canvas { display: block; width: 100%; aspect-ratio: 1; }
+    .map-toggle { position: fixed; z-index: 4; top: 24px; left: 50%; transform: translateX(-50%); min-height: 31px; padding: 0 11px; border: 1px solid var(--line); background: rgba(17,22,19,.7); color: var(--ink); cursor: pointer; font: 9px ui-monospace,monospace; letter-spacing: .1em; opacity: 0; visibility: hidden; pointer-events: none; }
+    body.playing .map-toggle { opacity: 1; visibility: visible; pointer-events: auto; }
+    .map-toggle:hover { border-color: var(--rust); }
+    .map-overlay { display: none; position: fixed; z-index: 9; inset: 0; place-items: center; padding: 20px; background: rgba(8,11,10,.88); }
+    body.map-open .map-overlay { display: grid; }
+    .map-dialog { display: grid; grid-template-columns: minmax(0,1fr) 260px; gap: 22px; width: min(900px,100%); max-height: calc(100vh - 40px); overflow: auto; padding: 22px; border: 1px solid var(--line); background: #151b17; }
+    .map-main { min-width: 0; }
+    .map-dialog-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 13px; }
+    .map-dialog-header h2 { margin: 0; font-size: 22px; letter-spacing: .12em; }
+    .map-dialog-header span { color: var(--muted); font: 9px ui-monospace,monospace; letter-spacing: .1em; }
+    #full-map { display: block; width: min(100%,480px); height: auto; aspect-ratio: 1; margin: 0 auto; border: 1px solid var(--line); }
+    .map-legend { display: flex; flex-wrap: wrap; gap: 8px 13px; margin-top: 11px; color: var(--muted); font: 8px ui-monospace,monospace; letter-spacing: .05em; }
+    .map-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .map-legend i { width: 7px; height: 7px; border-radius: 50%; }
+    .map-missions { padding-top: 4px; }
+    .map-missions h3 { margin: 0 0 13px; color: var(--rust); font: 10px ui-monospace,monospace; letter-spacing: .13em; }
+    .map-mission { padding: 12px 0; border-top: 1px solid var(--line); }
+    .map-mission b { display: block; font-size: 12px; letter-spacing: .05em; }
+    .map-mission span { display: block; margin-top: 5px; color: var(--muted); font: 9px/1.6 ui-monospace,monospace; }
+    .map-mission.complete b { color: #b9b988; }
+    .map-mission.active b { color: var(--rust); }
+    .map-close { width: 100%; margin-top: 14px; }
     .error { position: fixed; z-index: 10; inset: 0; display: none; place-items: center; padding: 24px; background: #141a17; color: var(--ink); text-align: center; font: 14px/1.6 ui-monospace,monospace; }
     .error.visible { display: grid; }
     .error strong { display: block; margin-bottom: 10px; color: var(--rust); font-size: 27px; letter-spacing: .1em; }
@@ -108,6 +137,11 @@
       .hud { padding: 18px; } .brand-name { font-size: 15px; } .location-name { font-size: 13px; }
       .controls-hint { max-width: 205px; font-size: 8px; } .health-track { width: 90px; }
       .panel { margin: 0; } .mission { gap: 14px; } .corner-note { display: none; }
+      .map-widget { top: 102px; width: 116px; padding: 5px; }
+      .map-dialog { grid-template-columns: 1fr; gap: 12px; padding: 14px; }
+      .map-missions { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+      .map-missions h3,.map-close { grid-column: 1 / -1; }
+      .map-toggle { top: 82px; left: 19px; transform: none; }
     }
   </style>
 </head>
@@ -123,12 +157,17 @@
       <div class="bottom-left">
         <div class="health-line"><span class="micro-label">Vitality</span><div class="health-track"><div class="health-fill" id="health-fill"></div></div><span class="health-value" id="health-value">100</span></div>
         <div class="resource-line">RIFLE AMMO <b id="ammo-count">8</b> &nbsp; KILLS <b id="kills-count">0</b> &nbsp; PACK <b>I</b></div>
-        <div class="objective">Objective <b id="objective-text">— Stay alert and survive the quarantine zone</b></div>
+        <div class="mission-tracker"><div class="mission-kicker" id="mission-name">MISSION 01 / SUPPLY RUN</div><div class="mission-line" id="mission-progress">Find field caches · 0/3</div></div>
       </div>
       <div class="controls-hint"><span class="keycap">W</span> <span class="keycap">A</span> <span class="keycap">S</span> <span class="keycap">D</span> MOVE &nbsp; <span class="keycap">SHIFT</span> SPRINT &nbsp; <span class="keycap">SPACE</span> JUMP<br>CLICK / <span class="keycap">F</span> FIRE &nbsp; <span class="keycap">E</span> SCAVENGE &nbsp; <span class="keycap">H</span> MEDKIT<br>DRAG TO LOOK &nbsp; <span class="keycap">I</span> PACK &nbsp; <span class="keycap">ESC</span> PAUSE</div>
     </div>
   </div>
   <div class="crosshair" aria-hidden="true"></div>
+  <aside class="map-widget" aria-label="Nearby map">
+    <div class="map-widget-header"><span>NEARBY ZONE</span><span>N ↑</span></div>
+    <canvas id="mini-map" width="160" height="160" aria-hidden="true"></canvas>
+  </aside>
+  <button class="map-toggle" id="map-toggle" type="button">OPEN MAP [M]</button>
   <section class="overlay" id="overlay" aria-label="Game menu">
     <div class="panel">
       <div class="eyebrow">Phase 01 &nbsp; / &nbsp; The fall</div>
@@ -155,6 +194,22 @@
       <button class="inventory-action" id="close-inventory" type="button">CLOSE [I]</button>
     </div>
     <p class="inventory-help">Collect supplies with E. A medkit restores 40 vitality. Ammunition is scarce—make each shot count.</p>
+  </section>
+  <section class="map-overlay" id="map-overlay" aria-hidden="true">
+    <div class="map-dialog" role="dialog" aria-modal="true" aria-label="Quarantine zone map">
+      <div class="map-main">
+        <div class="map-dialog-header"><h2>QUARANTINE ZONE</h2><span>OLD TOWN / DISTRICT 07</span></div>
+        <canvas id="full-map" width="480" height="480" aria-label="Map showing your position, supplies, zombies, and mission waypoint"></canvas>
+        <div class="map-legend"><span><i style="background:#bd5746"></i>THREAT</span><span><i style="background:#d0a958"></i>AMMO</span><span><i style="background:#cf6651"></i>MEDKIT</span><span><i style="background:#9aa49a"></i>SCRAP</span><span><i style="background:#ece9db"></i>YOU</span><span><i style="background:#b9b988"></i>EXTRACTION</span></div>
+      </div>
+      <div class="map-missions">
+        <h3>MISSION LOG</h3>
+        <div class="map-mission" id="mission-cache"><b>01 / Supply run</b><span id="mission-cache-progress">Collect 3 field caches · 0/3</span></div>
+        <div class="map-mission" id="mission-clear"><b>02 / Clear the streets</b><span id="mission-kill-progress">Eliminate 3 wanderers · 0/3</span></div>
+        <div class="map-mission" id="mission-extract"><b>03 / Extraction</b><span id="mission-extract-progress">Complete the supply and threat objectives to reveal the evac point.</span></div>
+        <button class="inventory-action map-close" id="close-map" type="button">CLOSE MAP [M]</button>
+      </div>
+    </div>
   </section>
   <div class="error" id="error"><div><strong>GRAPHICS UNAVAILABLE</strong>This game needs a browser with WebGL support. Try updating your browser or enabling hardware acceleration.</div></div>
   <script src="game.js"></script>
